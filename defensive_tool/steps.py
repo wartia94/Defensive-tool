@@ -175,6 +175,13 @@ def run_timeline(case: Case, emit: Emit, source: Any, engine: str = "plaso", off
         raise RuntimeError(f"engine non valido: {engine} (plaso o sleuthkit)")
 
 
+def run_graph(case: Case, emit: Emit) -> None:
+    """Correla gli artefatti gia' prodotti e scrive il grafo (graph.html/graph.json)."""
+    from .core.graph import run_graph as _run
+
+    _run(case)
+
+
 def run_report(case: Case, emit: Emit) -> None:
     from .core.report import build_report
 
@@ -192,6 +199,7 @@ STEPS: Dict[str, Callable[..., Any]] = {
     "evtx": run_evtx,
     "memory": run_memory,
     "timeline": run_timeline,
+    "graph": run_graph,
     "report": run_report,
 }
 

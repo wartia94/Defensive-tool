@@ -1,10 +1,31 @@
 {
   "name": "ioc-sweep",
   "description": "Estrae gli IOC da un file (alert, email, log), li confronta con una lista e produce il report. Esempio: --var source=alert.txt --var ioc_list=rules/ioc/example_iocs.txt",
-  "vars": {"source": null, "ioc_list": null},
+  "vars": {
+    "source": null,
+    "ioc_list": null
+  },
   "steps": [
-    {"id": "01_ioc", "title": "Estrazione e confronto degli IOC", "module": "ioc",
-     "params": {"files": ["${source}"], "ioc_list": "${ioc_list}"}},
-    {"id": "02_report", "title": "Report del caso", "module": "report"}
+    {
+      "id": "01_ioc",
+      "title": "Estrazione e confronto degli IOC",
+      "module": "ioc",
+      "params": {
+        "files": [
+          "${source}"
+        ],
+        "ioc_list": "${ioc_list}"
+      }
+    },
+    {
+      "id": "02_graph",
+      "title": "Grafo del caso e correlazioni fra moduli",
+      "module": "graph"
+    },
+    {
+      "id": "03_report",
+      "title": "Report del caso",
+      "module": "report"
+    }
   ]
 }

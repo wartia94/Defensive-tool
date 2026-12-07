@@ -43,4 +43,5 @@ jobs:
           dtool verify --case ci-case
           dtool playbook list
           dtool playbook run quick-triage --case ci-playbook
+          dtool graph --case ci-playbook
           dtool verify --case ci-playbook

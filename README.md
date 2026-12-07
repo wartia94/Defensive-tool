@@ -19,7 +19,8 @@ Funziona su **Linux, Windows e macOS** (Python 3.10+).
 | `dtool ioc` | Estrae IP, domini, URL, email e hash da qualsiasi testo (anche "defanged"), li confronta con le tue liste e li arricchisce con VirusTotal e AbuseIPDB | integrato |
 | `dtool hash` / `dtool verify` | Hash MD5/SHA1/SHA256 con manifest verificabile; `verify --case` ricontrolla custodia **e citazioni** | integrato |
 | `dtool yara` | Scansione YARA di file e cartelle; severita' letta dal campo `meta.severity` delle regole | `yara-python` o `yara` |
-| `dtool evtx` | Hunting sui log Windows EVTX con regole Sigma | Hayabusa e/o Chainsaw |
+| `dtool evtx` | Log Windows EVTX: **parser nativo** con oltre 30 regole (brute force e spraying, accessi RDP da IP pubblici, log cancellati, servizi e task nuovi, gruppi privilegiati, Kerberoasting, PowerShell, Sysmon, Defender) oppure regole Sigma con Hayabusa/Chainsaw | integrato (nativo) / Hayabusa, Chainsaw |
+| `dtool graph` | **Grafo del caso**: unisce IP, utenti, file, hash e domini citati da moduli diversi, segnala le entita' che compaiono in piu' fonti e scrive `graph.html` (autonomo) | integrato |
 | `dtool memory` | Analisi di dump di memoria con un set di plugin di triage, segnala `malfind` | Volatility 3 |
 | `dtool timeline` | Super-timeline (Plaso) o bodyfile del file system (Sleuth Kit) | Plaso / The Sleuth Kit |
 | `dtool osquery` | Pacchetto di query di triage (porte in ascolto, processi senza binario, ...) | osquery |
@@ -63,9 +64,13 @@ dtool ioc alert.eml --list rules/ioc/example_iocs.txt --enrich --case cases/IR-2
 # YARA su una cartella sospetta
 dtool yara /home/utente/Downloads --rules rules/yara --case cases/IR-2026-001
 
-# Log di Windows con Hayabusa, oppure Chainsaw con regole Sigma
+# Log di Windows: parser nativo (default, nessuna installazione), poi Hayabusa o Chainsaw come seconda opinione
 dtool evtx C:\Windows\System32\winevt\Logs --case cases\IR-2026-001
+dtool evtx ./evtx --engine hayabusa --case cases/IR-2026-001
 dtool evtx ./evtx --engine chainsaw --sigma ./sigma/rules --mapping ./chainsaw/mappings/sigma-event-logs-all.yml
+
+# Correlazione fra i risultati di moduli diversi, con pagina interattiva
+dtool graph --case cases/IR-2026-001
 
 # Dump di memoria
 dtool memory memdump.raw --os windows --case cases/IR-2026-001
@@ -78,6 +83,36 @@ dtool report --case cases/IR-2026-001
 dtool verify --case cases/IR-2026-001
 dtool redact --case cases/IR-2026-001 --keep-out clienti.txt --write
 ```
+
+## Log Windows senza strumenti esterni
+
+`core/evtx.py` legge i file `.evtx` con la sola libreria standard (intestazione, chunk, record,
+XML binario con template e tipi di valore) e tollera file danneggiati: i record illeggibili
+vengono contati e segnalati, non bloccano l'analisi. `modules/winevents.py` applica regole scritte
+a mano sugli ID evento piu' utili in un incidente; ogni rilevamento riporta la tecnica MITRE
+ATT&CK e cita il primo record che lo motiva.
+
+Validazione: il parser e' stato confrontato record per record con `python-evtx` su 6 file reali
+(circa 6.000 record: ID evento, canale, computer, provider e campi dati coincidono). Quel confronto
+gira come test solo se si indica una cartella di campioni
+(`DTOOL_EVTX_SAMPLES=/percorso pytest tests/test_evtx.py`, serve `pip install python-evtx`); in CI
+girano test con file EVTX sintetici costruiti dai test. Le regole coprono i casi frequenti e non
+sostituiscono un motore Sigma completo: per un'indagine importante conviene incrociare con
+`--engine hayabusa`.
+
+## Grafo del caso
+
+`dtool graph` estrae le entita' dai rilevamenti (campi strutturati dell'evidenza e testo: IP, utenti,
+host, percorsi, hash, domini, URL, email) e le collega quando compaiono insieme; i dati grezzi degli
+artefatti aggiungono legami fra entita' gia' note (per esempio utente e IP di un login). Un'entita'
+citata da **due o piu' moduli** con gravita' almeno media diventa un rilevamento `correlate`
+(la gravita' sale di un livello se due fonti indipendenti sono almeno "medium"). Le correlazioni
+ereditano una citazione verificabile. Ogni nuova esecuzione sostituisce le correlazioni precedenti.
+
+`reports/graph.html` e' una pagina sola, senza librerie ne' rete: filtri per tipo e gravita',
+ricerca, trascinamento, pannello con i rilevamenti collegati. I dati dei log sono controllati
+dall'attaccante, quindi la pagina inserisce ogni testo con `textContent`, neutralizza il JSON
+incorporato e dichiara una Content-Security-Policy restrittiva.
 
 ## Playbook: automazione con controlli
 
@@ -93,11 +128,11 @@ dtool playbook run memory-forensics --case cases/IR-7 --var image=mem.raw --var 
 
 | Integrato | Cosa fa |
 |---|---|
-| `quick-triage` | triage, persistenze e report su qualsiasi sistema |
-| `linux-ir` | triage, persistenze, log di autenticazione, osquery e report |
-| `windows-ir` | triage, persistenze, EVTX con Hayabusa e report |
-| `memory-forensics` | Volatility 3 su un dump e report (`--var image=...`) |
-| `ioc-sweep` | IOC da un file confrontati con una lista (`--var source=... --var ioc_list=...`) |
+| `quick-triage` | triage, persistenze, grafo e report su qualsiasi sistema |
+| `linux-ir` | triage, persistenze, log di autenticazione, osquery, grafo e report |
+| `windows-ir` | triage, persistenze, EVTX (nativo; `--var evtx_engine=hayabusa` per Hayabusa), grafo e report |
+| `memory-forensics` | Volatility 3 su un dump, grafo e report (`--var image=...`) |
+| `ioc-sweep` | IOC da un file confrontati con una lista, grafo e report (`--var source=... --var ioc_list=...`) |
 
 Formato di un playbook proprio (`dtool playbook run mio.json --case ...`):
 
@@ -141,7 +176,7 @@ cases/IR-2026-001/
 ├── artifacts/       risultato JSON di ogni modulo (dati + rilevamenti) e _index.md generato
 ├── external/        output grezzi dei tool esterni (CSV Hayabusa, JSON Volatility, ...) e _index.md
 ├── playbook/        copia del playbook eseguito e check.md di ogni fase
-├── reports/         report.html e report.json
+├── reports/         report.html, report.json, graph.html e graph.json
 └── redacted/        copie dei report con i segreti oscurati (dtool redact --write)
 ```
 
@@ -157,8 +192,9 @@ Due controlli complementari, entrambi in `dtool verify --case` e nel report:
    (log, sorgenti IOC) e' registrato con il suo SHA-256. Se un file cambia o sparisce, `verify` lo dice.
 2. **Citazioni**: i rilevamenti basati su un file (log di autenticazione, persistenze, IOC) citano
    la riga sorgente in `evidence.cite`. `verify` rilegge il file e controlla che la riga ci sia
-   davvero (spazi normalizzati; gli IOC "defanged" tornano alla forma normale). Una sorgente non piu'
-   disponibile risulta "non verificabile", non "falsa".
+   davvero (spazi normalizzati; gli IOC "defanged" tornano alla forma normale). Per gli EVTX la
+   citazione e' file + numero di record + ID evento e `verify` rilegge il file con il parser nativo.
+   Una sorgente non piu' disponibile risulta "non verificabile", non "falsa".
 
 Codice di uscita 2 se qualcosa non corrisponde.
 
@@ -210,8 +246,8 @@ defensive_tool/
 ├── steps.py               i passi di analisi, condivisi da CLI e playbook
 ├── playbook.py            validazione ed esecuzione dei playbook
 ├── playbooks/             playbook integrati (JSON)
-├── core/                  caso, custodia, indici, citazioni, redazione, esecuzione tool, report
-└── modules/               triage, persistence, logs, ioc, hashing, yara_scan, integrations
+├── core/                  caso, custodia, indici, citazioni, redazione, report, parser EVTX, grafo
+└── modules/               triage, persistence, logs, winevents, ioc, hashing, yara_scan, integrations
 rules/                     regole YARA e lista IOC di esempio
 tests/
 ```
@@ -222,8 +258,8 @@ validati dei playbook. Per far citare una riga a un rilevamento: `evidence["cite
 
 ## Prossimi passi possibili
 
-- grafo del caso (IOC, utenti, host, processi) costruito correlando gli artefatti
-- parser EVTX nativo per lavorare senza Hayabusa/Chainsaw
+- relazioni padre-figlio fra processi e sequenze temporali nel grafo
+- motore Sigma nativo (oggi le regole native sono scritte a mano)
 - raccolta artefatti offline (KAPE-like) da immagini montate
 - integrazione MISP/OpenCTI e invio dei rilevamenti a un SIEM
 - containment opzionale (isolamento di rete, kill di processi) con conferma esplicita

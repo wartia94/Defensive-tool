@@ -34,7 +34,12 @@
       "on_fail": "continue"
     },
     {
-      "id": "04_report",
+      "id": "04_graph",
+      "title": "Grafo del caso e correlazioni fra moduli",
+      "module": "graph"
+    },
+    {
+      "id": "05_report",
       "title": "Report del caso",
       "module": "report"
     }

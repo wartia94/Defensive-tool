@@ -173,6 +173,20 @@ def cmd_osquery(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_graph(args: argparse.Namespace) -> int:
+    from .core.graph import run_graph
+
+    case = Case.open_existing(Path(args.case))
+    graph, findings, paths = run_graph(case)
+    st = graph["stats"]
+    print(f"Grafo: {st['nodes_shown']}/{st['nodes_total']} nodi, {st['edges']} archi, "
+          f"{st['correlations']} correlazioni fra moduli")
+    for f in findings[:10]:
+        print(f"  [{f.severity.upper():8}] {f.title}")
+    print(f"Pagina HTML: {paths['html']}\nDati JSON:   {paths['json']}")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     case = Case.open_existing(Path(args.case))
     paths = build_report(case)
@@ -354,6 +368,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="controlla anche artifacts/, external/ e playbook/")
     p.add_argument("--write", action="store_true", help="scrive copie redatte in <caso>/redacted/")
     p.set_defaults(func=cmd_redact)
+
+    p = sub.add_parser("graph", help="grafo del caso: correla entita' (IP, utenti, file, hash) fra i moduli")
+    p.add_argument("--case", required=True)
+    p.set_defaults(func=cmd_graph)
 
     p = sub.add_parser("report", help="genera il report HTML/JSON di un caso")
     p.add_argument("--case", required=True)

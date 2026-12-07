@@ -2,10 +2,31 @@
   "name": "quick-triage",
   "description": "Triage rapido di un host (qualsiasi sistema): processi, rete, persistenze e report.",
   "steps": [
-    {"id": "01_triage", "title": "Triage live: sistema, processi, connessioni", "module": "triage",
-     "params": {"hash_exe": true}},
-    {"id": "02_persistence", "title": "Meccanismi di persistenza", "module": "persistence",
-     "params": {"recent_days": 7}},
-    {"id": "03_report", "title": "Report del caso", "module": "report"}
+    {
+      "id": "01_triage",
+      "title": "Triage live: sistema, processi, connessioni",
+      "module": "triage",
+      "params": {
+        "hash_exe": true
+      }
+    },
+    {
+      "id": "02_persistence",
+      "title": "Meccanismi di persistenza",
+      "module": "persistence",
+      "params": {
+        "recent_days": 7
+      }
+    },
+    {
+      "id": "03_graph",
+      "title": "Grafo del caso e correlazioni fra moduli",
+      "module": "graph"
+    },
+    {
+      "id": "04_report",
+      "title": "Report del caso",
+      "module": "report"
+    }
   ]
 }

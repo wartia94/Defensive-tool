@@ -140,7 +140,14 @@ class Case:
         return path
 
     def iter_artifacts(self) -> Iterator[Tuple[Path, Dict[str, Any]]]:
-        for p in sorted(self.artifacts.glob("*.json")):
+        """Artefatti del caso in ordine di nome. Del modulo "correlate" vale solo l'ultimo:
+        ogni esecuzione del grafo sostituisce le correlazioni della precedente."""
+        paths = sorted(self.artifacts.glob("*.json"))
+        correlated = [p for p in paths if p.name.startswith("correlate_")]
+        stale = set(correlated[:-1])
+        for p in paths:
+            if p in stale:
+                continue
             try:
                 yield p, json.loads(p.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
