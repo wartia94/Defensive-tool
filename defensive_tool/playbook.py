@@ -242,11 +242,12 @@ def run_playbook(case: Case, pb: Dict[str, Any], provided: Optional[Dict[str, st
                 status, reason = "fail", f"{len(hits)} rilevamenti di severita' {gate} o superiore"
         elapsed = time.monotonic() - started
 
+        control = "fallisce da severita' " + gate if gate else "nessuna soglia; fallisce solo per errore"
         details = [f"- Modulo: `{module}`", f"- Esito: {_verdict_line(status, reason)}",
                    f"- Durata: {elapsed:.1f} s",
                    f"- Artefatti: {', '.join(f'`{a}`' for a in artifacts) or 'nessuno'}",
                    f"- Rilevamenti: {_counts(collected)}",
-                   f"- Controllo: {"fallisce da severita' " + gate if gate else 'nessuna soglia; fallisce solo per errore'}",
+                   f"- Controllo: {control}",
                    f"- Se fallisce: {s.get('on_fail', 'stop')}"]
         _write_check(case, stage, f"{sid} - {s.get('title', module)}", status, reason, details)
         results.append({"id": sid, "module": module, "status": status, "reason": reason,
