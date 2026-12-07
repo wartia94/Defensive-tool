@@ -123,9 +123,37 @@ vengono **saltate con il motivo** (compare in un rilevamento informativo, non in
 
 Validazione: su un checkout di SigmaHQ 2.413 regole Windows su 2.426 si caricano e 445 su 445
 esempi verificabili (eventi di prova inclusi nelle regole) vengono riconosciuti; la prova gira con
-`DTOOL_SIGMA_REPO=/percorso/sigma pytest tests/test_sigma.py`. **Non e' stato misurato il tasso di
-falsi positivi**: il confronto verifica solo che le regole scattino sugli eventi che devono
-colpire. In CI girano test con regole e log sintetici.
+`DTOOL_SIGMA_REPO=/percorso/sigma pytest tests/test_sigma.py`. In CI girano test con regole e log sintetici.
+
+### Falsi positivi misurati su log puliti
+
+Lo script `scripts/measure_false_positives.py` esegue le regole sui log di
+[NextronSystems/evtx-baseline](https://github.com/NextronSystems/evtx-baseline) (installazione di software
+e uso normale di Windows 10, Windows 11 e Windows Server 2022: 6 raccolte, 2.110 file, circa 8 GB). Ogni
+rilevamento su quei log e' un falso positivo o un'attivita' legittima di installazione.
+
+- **Sigma** (2.249 regole Windows di livello medium o superiore): scattano da 3 a 33 regole per raccolta (da
+  meno dell'1% a circa l'1,5%), quasi tutte di livello medium. Esempi: un installer in `Temp` che apre Sysmon,
+  cancellazione della chiave RunMRU, EVTX creati in cartelle insolite, TeamViewer, modifiche alla configurazione di
+  Sysmon. Sono per lo piu' attivita' vere dell'installazione, non errori del motore: con `--min-level high`
+  il rumore scende. La misura ha trovato due difetti del motore, corretti: i valori `base64` venivano confrontati
+  senza distinguere maiuscole e minuscole (falsi positivi su righe di comando normali) e le forme
+  `base64offset` per pattern di lunghezza non multipla di 3 includevano caratteri instabili (mancati
+  rilevamenti, che la regressione da 445 esempi non vedeva).
+- **Regole native**: le prime misure erano rumorose (fino a migliaia di rilevamenti `LSASS` per raccolta).
+  Le regole ora riconoscono per percorso completo i comportamenti normali (`csrss.exe` che crea thread,
+  `wininit.exe`/Defender/Sysmon che leggono LSASS, installer da `Temp`, servizi di driver e `svchost -k`) e
+  abbassano a `low` ("informazione, non allarme") quelli che vengono da `Program Files` o `System32`; lo stesso
+  nome da una cartella utente resta un allarme. Taratura su 5 raccolte; sulla sesta (`win11-client`),
+  tenuta da parte per la verifica (ne conoscevo solo i totali, non gli eventi), gli eventi di gravita' media o superiore sono passati da 210 a 32 (-85%).
+  Cio' che resta e' quasi tutto "nuovo servizio installato" da programmi reali (Dropbox, Zoom, TeamViewer,
+  Chrome) e attivita' pianificate create dagli installer: eventi veri, ma attesi quando si installa software.
+
+Limiti: la baseline e' un laboratorio con poche macchine, non un'azienda; un sistema reale produrra' altro
+rumore. Abbassare a `low` gli accessi a LSASS da `Program Files`/`System32` riduce la sensibilita' verso uno
+strumento di dump messo in quelle cartelle (resta critico se la `CallTrace` contiene `dbghelp`/`dbgcore`, o se
+parte da una cartella diversa). Il tasso di *mancati* rilevamenti sugli attacchi non e' stato misurato su
+raccolte di attacchi (solo test sintetici, l'esempio reale di WannaCry e i 445 esempi Sigma).
 
 ## Grafo del caso
 

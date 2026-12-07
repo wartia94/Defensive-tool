@@ -84,7 +84,8 @@ def _base64_variants(raw: bytes, offset: bool) -> List[str]:
     if not offset:
         return [base64.b64encode(raw).decode()]
     starts, ends = (0, 2, 3), (None, -3, -2)
-    return [base64.b64encode(i * b" " + raw).decode()[starts[i]:ends[i]] for i in range(3)]
+    # come pySigma: la fine del frammento stabile dipende anche dalla lunghezza (padding e caratteri instabili)
+    return [base64.b64encode(i * b" " + raw).decode()[starts[i]:ends[(len(raw) + i) % 3]] for i in range(3)]
 
 
 def _compile_value(value: Any, mods: Sequence[str]) -> Callable[[Any], bool]:
@@ -124,7 +125,8 @@ def _compile_value(value: Any, mods: Sequence[str]) -> Callable[[Any], bool]:
         return lambda v: v is not None and rx.search(str(v)) is not None
 
     texts: List[str]
-    if "base64" in mods or "base64offset" in mods:
+    is_b64 = "base64" in mods or "base64offset" in mods
+    if is_b64:
         enc = "utf-16-le" if ("utf16le" in mods or "wide" in mods) else "utf-8"
         texts = _base64_variants(str(value).encode(enc), "base64offset" in mods)
         wildcard = False
@@ -141,6 +143,16 @@ def _compile_value(value: Any, mods: Sequence[str]) -> Callable[[Any], bool]:
     if isinstance(value, (int, float)) and not kind:
         want = str(value)
         return lambda v: v is not None and str(v).strip() == want
+    if is_b64:
+        # il base64 distingue maiuscole e minuscole: con un confronto case-insensitive i frammenti brevi
+        # (es. "iex(New" con offset) cadono in testo qualunque e danno falsi positivi
+        if kind == "contains":
+            return lambda v: v is not None and any(t in str(v) for t in texts)
+        if kind == "startswith":
+            return lambda v: v is not None and any(str(v).startswith(t) for t in texts)
+        if kind == "endswith":
+            return lambda v: v is not None and any(str(v).endswith(t) for t in texts)
+        return lambda v: v is not None and str(v) in texts
     if not wildcard:
         low = [t.lower() for t in texts]
         if kind == "contains":

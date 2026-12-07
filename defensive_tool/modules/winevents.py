@@ -47,6 +47,8 @@ CMD_RULES: List[Tuple[re.Pattern, str, str, str]] = [(re.compile(p, re.I), sev, 
     (r"wevtutil(?:\.exe)?\s+cl\b|clear-eventlog", "high", "Cancellazione dei registri eventi da riga di comando",
      "T1070.001"),
     (r"schtasks(?:\.exe)?\b.*/create", "medium", "Creazione di attivita' pianificata", "T1053.005"),
+    (r"auditpol(?:\.exe)?\s+/(?:clear|remove)\b|auditpol(?:\.exe)?\b.*/(?:success|failure):disable", "high",
+     "Criteri di audit disattivati da riga di comando", "T1562.002"),
     (r"reg(?:\.exe)?\s+add\b.*\\currentversion\\run", "medium", "Persistenza in chiave Run", "T1547.001"),
     (r"whoami\s+/(?:all|priv|groups)|net\s+group\s+\"?domain admins|nltest\s+/domain_trusts", "low",
      "Ricognizione di utenti e domini", "T1087"),
@@ -59,6 +61,30 @@ SERVICE_ACCOUNTS = {"system", "local service", "network service", "anonymous log
 SUSPICIOUS_PATHS = re.compile(r"\\(?:temp|tmp|appdata|programdata|users\\public|downloads)\\|^cmd(?:\.exe)?\s|"
                               r"powershell|mshta|\\\\", re.I)
 TEMP_PATHS = re.compile(r"\\(?:temp|tmp)\\|\\users\\public\\|\\programdata\\|\\downloads\\", re.I)
+# Comportamenti normali di Windows, verificati su log puliti (NextronSystems/evtx-baseline). Si riconoscono dal
+# percorso completo, non dal solo nome: lo stesso nome in un'altra cartella resta sospetto.
+_SYS32 = r"[a-z]:\\windows\\system32\\"
+_DEFENDER_PLATFORM = (r"[a-z]:\\programdata\\microsoft\\windows defender\\(?:platform\\[\d.\-]+\\(?:x86\\)?"
+                      r"(?:msmpeng|nissrv|mpcmdrun|mpdefendercoreservice|configsecuritypolicy|mpcopyaccelerator)"
+                      r"|scans\\mppayloaddata\\mpengine)\.exe")
+OS_LSASS_READERS = re.compile(rf"^(?:{_SYS32}(?:wininit|csrss|services|lsm|smss)\.exe|[a-z]:\\windows\\sysmon(?:64)?\.exe"
+                              rf"|{_DEFENDER_PLATFORM})$", re.I)
+# cartelle in cui un eseguibile "non e' stato lasciato li' da un utente": installazioni di sistema e di programmi
+TRUSTED_DIR = re.compile(r"^[a-z]:\\(?:windows\\(?:system32|syswow64|sysnative)\\|program files(?: \(x86\))?\\)", re.I)
+DUMP_CALLTRACE = re.compile(r"dbgcore|dbghelp|comsvcs", re.I)
+INSTALLER_DIRS = re.compile(r"\\(?:temp|tmp)\\|\\downloads\\", re.I)
+SERVICING_TEMP = re.compile(r"\\temp\\\{?[0-9a-f-]{36}\}?\\dismhost\.exe$", re.I)
+BENIGN_ACCOUNTS = {"wdagutilityaccount", "defaultuser0"}
+OS_THREAD_SOURCES = re.compile(rf"^{_SYS32}csrss\.exe$", re.I)
+OS_WINLOGON_TO_CSRSS = (re.compile(rf"^{_SYS32}winlogon\.exe$", re.I), re.compile(rf"^{_SYS32}csrss\.exe$", re.I))
+DEFENDER_PROCESS = re.compile(rf"^{_DEFENDER_PLATFORM}$", re.I)
+# servizi che il sistema o i suoi componenti installano di norma
+BENIGN_SERVICE_PATH = re.compile(
+    r"^(?:(?:\\systemroot\\|%systemroot%\\|[a-z]:\\windows\\)?system32\\drivers\\[^\\]+\.sys"
+    r"|(?:%systemroot%\\|[a-z]:\\windows\\)system32\\svchost\.exe\s+-k\s+\S+(?:\s+-p)?(?:\s+-s\s+\S+)?"
+    r"|\\systemroot\\system32\\drivers\\[^\\]+\.sys"
+    r"|[a-z]:\\programdata\\microsoft\\windows defender\\definition updates\\[^\\]+(?:\\[^\\]+)?\\mpksl[0-9a-z]*\.sys)$",
+    re.I)
 PS_RULES = [(re.compile(p, re.I), sev, t) for p, sev, t in [
     (r"frombase64string|-enc(?:odedcommand)?\s|\[convert\]::", "high", "PowerShell: codice codificato in base64"),
     (r"downloadstring|downloadfile|invoke-webrequest|net\.webclient|\biwr\b|start-bitstransfer", "high",
@@ -139,6 +165,10 @@ def _cmd_hits(ev: EvtxEvent, cmd: str, label: str) -> List[Hit]:
     hits = []
     for rx, sev, title, mitre in CMD_RULES:
         if rx.search(cmd):
+            if mitre == "T1053.005" and sev == "medium":
+                tr = re.search(r"/tr\s+(?:\\?\"|')?([a-z]:\\[^\"']+)", cmd, re.I)
+                if tr and TRUSTED_DIR.match(tr.group(1)) and not SUSPICIOUS_PATHS.search(tr.group(1)):
+                    sev = "low"
             hits.append(Hit(f"cmd:{mitre}:{title}", "", sev, title, f"{label}: {_short(cmd)}", mitre, ev))
     return hits
 
@@ -164,7 +194,8 @@ def evaluate_event(ev: EvtxEvent) -> List[Hit]:
                         f"Cancellato da {d.get('SubjectDomainName', '')}\\{d.get('SubjectUserName', '?')}",
                         "T1070.001", ev))
     elif sec and eid == 4719:
-        hits.append(Hit("audit_policy", "", "high", "Criteri di audit modificati",
+        hits.append(Hit("audit_policy", "", "low" if d.get("SubjectUserName", "").endswith("$") else "high",
+                        "Criteri di audit modificati",
                         f"{d.get('SubjectUserName', '?')} ha cambiato {d.get('SubcategoryGuid', d.get('CategoryId', ''))}",
                         "T1562.002", ev))
     elif sec and eid == 4688:
@@ -174,17 +205,25 @@ def evaluate_event(ev: EvtxEvent) -> List[Hit]:
     elif sec and eid in (4697,) or (eid == 7045 and "service control manager" in prov):
         name = d.get("ServiceName", "?")
         path = d.get("ServiceFileName") or d.get("ImagePath", "")
-        sev = "high" if SUSPICIOUS_PATHS.search(path or "") else "medium"
+        clean = (path or "").strip().strip('"')
+        if BENIGN_SERVICE_PATH.match(clean):
+            sev = "low"
+        else:
+            sev = "high" if SUSPICIOUS_PATHS.search(path or "") else "medium"
         hits.append(Hit("service_install", name, sev, f"Nuovo servizio installato: {name}",
                         f"Percorso: {_short(path)}", "T1543.003", ev))
     elif sec and eid in (4698, 4702):
         task = d.get("TaskName", "?")
         content = d.get("TaskContent", "")
         sev = "high" if SUSPICIOUS_PATHS.search(content) else "medium"
+        cmds = re.findall(r"<Command>\s*\"?(.*?)\"?\s*</Command>", content, re.S)
+        if sev == "medium" and cmds and all(TRUSTED_DIR.match(c.strip()) for c in cmds):
+            sev = "low"
         hits.append(Hit("task_create", task, sev, f"Attivita' pianificata {'creata' if eid == 4698 else 'modificata'}: {task}",
                         f"Da {d.get('SubjectUserName', '?')}", "T1053.005", ev))
     elif sec and eid == 4720:
-        hits.append(Hit("account_create", d.get("TargetUserName", ""), "medium",
+        hits.append(Hit("account_create", d.get("TargetUserName", ""),
+                        "low" if d.get("TargetUserName", "").lower() in BENIGN_ACCOUNTS else "medium",
                         f"Account creato: {d.get('TargetUserName', '?')}",
                         f"Creato da {d.get('SubjectUserName', '?')}", "T1136", ev))
     elif sec and eid in (4728, 4732, 4756):
@@ -220,6 +259,13 @@ def evaluate_event(ev: EvtxEvent) -> List[Hit]:
     return hits
 
 
+def _normal_remote_thread(source: str, target: str) -> bool:
+    """csrss.exe crea thread nei processi che avvia; winlogon.exe fa lo stesso con csrss.exe."""
+    source, target = source.strip(), target.strip()
+    return bool(OS_THREAD_SOURCES.match(source) or
+                (OS_WINLOGON_TO_CSRSS[0].match(source) and OS_WINLOGON_TO_CSRSS[1].match(target)))
+
+
 def _sysmon(ev: EvtxEvent) -> List[Hit]:
     d, eid = ev.data, ev.event_id
     hits: List[Hit] = []
@@ -227,22 +273,34 @@ def _sysmon(ev: EvtxEvent) -> List[Hit]:
         cmd, image = d.get("CommandLine", ""), d.get("Image", "")
         parent = d.get("ParentImage", "").replace("\\", "/").rsplit("/", 1)[-1]
         hits += _cmd_hits(ev, cmd, f"Sysmon, processo figlio di {parent or '?'}")
-        if TEMP_PATHS.search(image):
-            hits.append(Hit("proc_temp", image, "medium", "Processo eseguito da percorso sospetto",
+        if TEMP_PATHS.search(image) and not DEFENDER_PROCESS.match(image) and not SERVICING_TEMP.search(image):
+            # gli installer girano da Temp/Downloads: da solo e' un indizio debole; Public e ProgramData restano medium
+            sev = "low" if INSTALLER_DIRS.search(image) and not re.search(r"\\users\\public\\|\\programdata\\", image, re.I) else "medium"
+            hits.append(Hit("proc_temp", image, sev, "Processo eseguito da percorso sospetto",
                             _short(image), "T1204", ev))
     elif eid == 3:
         image = d.get("Image", "").replace("\\", "/").rsplit("/", 1)[-1].lower()
         if image in SHELL_IMAGES and d.get("Initiated", "true").lower() == "true" and _public(d.get("DestinationIp", "")):
             hits.append(Hit("shell_net", image, "medium", f"{image} apre una connessione verso Internet",
                             f"{d.get('DestinationIp')}:{d.get('DestinationPort')}", "T1071", ev))
-    elif eid == 8:
-        hits.append(Hit("remote_thread", d.get("TargetImage", ""), "high", "CreateRemoteThread (iniezione di codice)",
+    elif eid == 8 and not _normal_remote_thread(d.get("SourceImage", ""), d.get("TargetImage", "")):
+        src = d.get("SourceImage", "").strip()
+        # sorgente di sistema/installata o non risolta da Sysmon: quasi sempre normale; da cartelle utente e' un allarme
+        quiet = src.lower() == "<unknown process>" or TRUSTED_DIR.match(src) or DEFENDER_PROCESS.match(src)
+        hits.append(Hit("remote_thread", d.get("TargetImage", ""), "low" if quiet else "high",
+                        "CreateRemoteThread (iniezione di codice)",
                         f"{_short(d.get('SourceImage', '?'), 80)} -> {_short(d.get('TargetImage', '?'), 80)}",
                         "T1055", ev))
     elif eid == 10:
         target = d.get("TargetImage", "").lower()
-        if target.endswith("\\lsass.exe") and d.get("GrantedAccess", "").lower() in LSASS_ACCESS:
-            hits.append(Hit("lsass_access", d.get("SourceImage", ""), "critical", "Accesso alla memoria di LSASS",
+        src = d.get("SourceImage", "").strip()
+        if (target.endswith("\\lsass.exe") and d.get("GrantedAccess", "").lower() in LSASS_ACCESS
+                and not OS_LSASS_READERS.match(src)):
+            # aggiornatori e installer in Program Files/System32 leggono LSASS di continuo; con una DLL di dump nella
+            # CallTrace o da una cartella qualsiasi diversa e' un furto di credenziali probabile
+            trusted = TRUSTED_DIR.match(src) and not DUMP_CALLTRACE.search(d.get("CallTrace", ""))
+            hits.append(Hit("lsass_access", d.get("SourceImage", ""), "low" if trusted else "critical",
+                            "Accesso alla memoria di LSASS",
                             f"{_short(d.get('SourceImage', '?'), 100)} (accesso {d.get('GrantedAccess')})",
                             "T1003.001", ev))
     elif eid == 11:
@@ -261,7 +319,7 @@ def _defender(ev: EvtxEvent) -> List[Hit]:
                     f"Percorso: {_short(d.get('Path', ''))}", "T1204", ev)]
     if eid == 5001:
         return [Hit("defender_off", "", "high", "Protezione in tempo reale di Defender disattivata", "", "T1562.001", ev)]
-    if eid == 5007 and re.search(r"exclusions", " ".join(d.values()), re.I):
+    if eid == 5007 and re.search(r"\\exclusions\\", " ".join(d.values()), re.I):
         return [Hit("defender_cfg", "", "medium", "Modifica alle esclusioni di Defender",
                     _short(" ".join(v for v in d.values() if v)), "T1562.001", ev)]
     return []

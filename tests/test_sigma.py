@@ -76,6 +76,34 @@ def test_windash_base64_and_offset():
     assert matches(wide, ev(1, {"CommandLine": blob}))
 
 
+def test_base64offset_variants_match_pysigma_reference():
+    # valori calcolati con l'algoritmo di pySigma (sigma_base64offset_encode); prima ignoravamo la lunghezza
+    assert sigma._base64_variants(b"iex(New", True) == ["aWV4KE5ld", "lleChOZX", "pZXgoTmV3"]
+    assert sigma._base64_variants(b"IEX (New", True) == ["SUVYIChOZX", "lFWCAoTmV3", "JRVggKE5ld"]
+    assert sigma._base64_variants(b"IEX", True) == ["SUVY", "lFW", "JRV"]
+    for pad in ("", " ", "  ", "xyz", "xy"):
+        blob = base64.b64encode((pad + "iex(New-Object x").encode()).decode()
+        r = rule({"s": {"CommandLine|base64offset|contains": "iex(New"}, "condition": "s"})
+        assert matches(r, ev(4688, {"CommandLine": blob}))
+
+
+def test_base64_values_are_case_sensitive():
+    """Il base64 dipende dalle maiuscole: lo stesso testo con altre maiuscole non e' la stessa codifica
+    (confrontarlo senza distinzione produceva falsi positivi su righe di comando normali)."""
+    for mod in ("base64", "base64offset"):
+        r = rule({"s": {f"CommandLine|{mod}|contains": "iex(New"}, "condition": "s"})
+        blob = base64.b64encode(b"iex(New-Object Net.WebClient)").decode()
+        if mod == "base64offset":
+            assert matches(r, ev(4688, {"CommandLine": f"powershell {blob}"}))
+        else:
+            exact = base64.b64encode(b"iex(New").decode()
+            assert matches(r, ev(4688, {"CommandLine": f"powershell {exact}"}))
+        assert not matches(r, ev(4688, {"CommandLine": "powershell " + blob.lower()}))
+        assert not matches(r, ev(4688, {"CommandLine": "powershell " + blob.upper()}))
+    plain = rule({"s": {"CommandLine|contains": "SQBFAFgA"}, "condition": "s"})
+    assert matches(plain, ev(4688, {"CommandLine": "x sqbfafga"}))  # senza modificatore resta case-insensitive
+
+
 def test_booleans_keywords_and_spaced_field_names():
     r = rule({"s": {"HasFullTrust": True}, "condition": "s"})
     assert matches(r, ev(1, {"HasFullTrust": "true"}))

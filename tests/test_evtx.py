@@ -219,6 +219,115 @@ def test_kerberoasting(tmp_path):
     assert k.evidence["count"] == 6
 
 
+SM = {"channel": "Microsoft-Windows-Sysmon/Operational", "provider": "Microsoft-Windows-Sysmon"}
+WD = {"channel": "Microsoft-Windows-Windows Defender/Operational", "provider": "Microsoft-Windows-Windows Defender"}
+SYS = {"channel": "System", "provider": "Service Control Manager"}
+DEF = r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.2202.4-0"
+
+
+def test_normal_windows_behaviour_is_not_flagged(tmp_path):
+    """Casi reali visti su un Windows Server 2022 pulito (evtx-baseline): non devono produrre rilevamenti >= medium."""
+    events = [
+        {**ev(8, {"SourceImage": r"C:\Windows\System32\csrss.exe", "TargetImage": r"C:\Windows\System32\svchost.exe"}), **SM},
+        {**ev(8, {"SourceImage": r"C:\Windows\System32\winlogon.exe", "TargetImage": r"C:\Windows\System32\csrss.exe"}, sec=1), **SM},
+        {**ev(10, {"SourceImage": r"C:\Windows\system32\wininit.exe", "TargetImage": r"C:\Windows\system32\lsass.exe",
+                   "GrantedAccess": "0x1fffff"}, sec=2), **SM},
+        {**ev(10, {"SourceImage": DEF + r"\MsMpEng.exe", "TargetImage": r"C:\Windows\system32\lsass.exe",
+                   "GrantedAccess": "0x1410"}, sec=3), **SM},
+        {**ev(1, {"Image": DEF + r"\MsMpEng.exe", "CommandLine": DEF + r"\MsMpEng.exe",
+                  "ParentImage": r"C:\Windows\System32\services.exe"}, sec=4), **SM},
+        {**ev(5007, {"Old Value": r"Default\Features\TPExclusions = 0x0",
+                     "New Value": r"HKLM\SOFTWARE\Microsoft\Windows Defender\Features\TPExclusions = 0x0"}, sec=5), **WD},
+        {**ev(7045, {"ServiceName": "CDPUserSvc_340dbd", "ImagePath": r"%SystemRoot%\system32\svchost.exe -k UnistackSvcGroup"}, sec=6), **SYS},
+        {**ev(7045, {"ServiceName": "VBoxGuest", "ImagePath": r"system32\DRIVERS\VBoxGuest.sys"}, sec=7), **SYS},
+        {**ev(7045, {"ServiceName": "CaptureService_340dbd",
+                     "ImagePath": r"C:\Windows\system32\svchost.exe -k LocalSystemNetworkRestricted -p -s CaptureService"}, sec=7), **SYS},
+        {**ev(7045, {"ServiceName": "MpKslDrv",
+                     "ImagePath": r"C:\ProgramData\Microsoft\Windows Defender\Definition Updates\Default\MpKslDrv.sys"}, sec=8), **SYS},
+    ]
+    _, findings = analyze(tmp_path, events)
+    loud = [f"{f.severity}: {f.title}" for f in findings if f.severity in ("medium", "high", "critical")]
+    assert loud == []
+
+
+def test_same_names_outside_system_paths_are_still_flagged(tmp_path):
+    events = [
+        {**ev(8, {"SourceImage": r"C:\Users\bob\csrss.exe", "TargetImage": r"C:\Windows\explorer.exe"}), **SM},
+        {**ev(10, {"SourceImage": r"C:\Users\Public\wininit.exe", "TargetImage": r"C:\Windows\system32\lsass.exe",
+                   "GrantedAccess": "0x1fffff"}, sec=1), **SM},
+        {**ev(10, {"SourceImage": r"C:\ProgramData\evil\MsMpEng.exe", "TargetImage": r"C:\Windows\system32\lsass.exe",
+                   "GrantedAccess": "0x1410"}, sec=2), **SM},
+        {**ev(1, {"Image": r"C:\ProgramData\Microsoft\Windows Defender\Platform\x\MsMpEng.exe.exe", "CommandLine": "x",
+                  "ParentImage": r"C:\Windows\explorer.exe"}, sec=3), **SM},
+        {**ev(1, {"Image": r"C:\Users\Public\MsMpEng.exe", "CommandLine": "x", "ParentImage": "x"}, sec=4), **SM},
+        {**ev(5007, {"New Value": r"HKLM\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths\C:\Users\Public = 0x0"}, sec=5), **WD},
+        {**ev(7045, {"ServiceName": "upd", "ImagePath": r"C:\Users\Public\u.exe"}, sec=6), **SYS},
+        {**ev(7045, {"ServiceName": "x", "ImagePath": r"cmd.exe /c C:\Users\Public\u.exe"}, sec=7), **SYS},
+        {**ev(7045, {"ServiceName": "vendorsvc", "ImagePath": r"C:\Windows\vendorsvc.exe"}, sec=8), **SYS},
+    ]
+    _, findings = analyze(tmp_path, events)
+    t = titles(findings)
+    assert any("CreateRemoteThread" in x for x in t)
+    assert sum("LSASS" in x for x in t) == 2
+    assert sum("percorso sospetto" in x for x in t) >= 2
+    assert any("esclusioni di Defender" in x for x in t)
+    assert sum("Nuovo servizio installato" in x and f.severity in ("medium", "high")
+               for x, f in zip(t, findings)) == 3
+
+
+def test_installers_and_updaters_are_low_not_alarms(tmp_path):
+    """Secondo gruppo di casi reali (evtx-baseline Windows 10/11 e Server AD): installazioni e aggiornamenti."""
+    events = [
+        {**ev(1, {"Image": r"C:\Users\user\AppData\Local\Temp\is-LSRFQ.tmp\SetUserFTA.exe", "CommandLine": "x",
+                  "ParentImage": r"C:\Windows\explorer.exe"}), **SM},
+        {**ev(1, {"Image": r"C:\Windows\Temp\{0D2A5F7E-0000-4000-8000-000000000001}\DismHost.exe", "CommandLine": "x",
+                  "ParentImage": r"C:\Windows\System32\dism.exe"}, sec=1), **SM},
+        {**ev(10, {"SourceImage": r"C:\Windows\system32\msiexec.exe", "TargetImage": r"C:\Windows\system32\lsass.exe",
+                   "GrantedAccess": "0x1fffff"}, sec=2), **SM},
+        {**ev(10, {"SourceImage": r"C:\Program Files (x86)\Dropbox\Update\DropboxUpdate.exe",
+                   "TargetImage": r"C:\Windows\system32\lsass.exe", "GrantedAccess": "0x1410"}, sec=3), **SM},
+        {**ev(10, {"SourceImage": r"C:\Windows\Sysmon64.exe", "TargetImage": r"C:\Windows\system32\lsass.exe",
+                   "GrantedAccess": "0x1fffff"}, sec=4), **SM},
+        {**ev(8, {"SourceImage": DEF + r"\MsMpEng.exe", "TargetImage": r"C:\Users\user\AppData\Local\Temp\x\setup.exe"}, sec=5), **SM},
+        {**ev(8, {"SourceImage": "<unknown process>", "TargetImage": r"C:\Windows\System32\svchost.exe"}, sec=6), **SM},
+        {**ev(4719, {"SubjectUserName": "WIN-AB12$", "SubcategoryGuid": "{0cce9210}", "AuditPolicyChanges": "%%8448"}, sec=7)},
+        {**ev(4720, {"TargetUserName": "WDAGUtilityAccount", "SubjectUserName": "WIN-AB12$"}, sec=8)},
+        {**ev(4698, {"TaskName": r"\GoogleUpdateTaskMachineCore", "SubjectUserName": "SYSTEM",
+                     "TaskContent": r"<Task><Actions><Exec><Command>C:\Program Files (x86)\Google\Update\GoogleUpdate.exe</Command></Exec></Actions></Task>"}, sec=9)},
+    ]
+    _, findings = analyze(tmp_path, events)
+    loud = [f"{f.severity}: {f.title}" for f in findings if f.severity in ("medium", "high", "critical")]
+    assert loud == []
+    assert any("LSASS" in f.title and f.severity == "low" for f in findings)  # l'informazione resta, ma non e' un allarme
+
+
+def test_real_attack_variants_still_alarm(tmp_path):
+    events = [
+        {**ev(10, {"SourceImage": r"C:\Users\bob\AppData\Local\Temp\x.exe", "TargetImage": r"C:\Windows\system32\lsass.exe",
+                   "GrantedAccess": "0x1410"}), **SM},
+        {**ev(10, {"SourceImage": r"C:\Program Files\Legit\a.exe", "TargetImage": r"C:\Windows\system32\lsass.exe",
+                   "GrantedAccess": "0x1410", "CallTrace": r"C:\Windows\SYSTEM32\ntdll.dll+9d4c4|C:\Windows\SYSTEM32\dbgcore.DLL+1a2b"},
+              sec=1), **SM},
+        {**ev(8, {"SourceImage": r"C:\Users\bob\x.exe", "TargetImage": r"C:\Windows\explorer.exe"}, sec=2), **SM},
+        {**ev(4719, {"SubjectUserName": "bob", "SubcategoryGuid": "{0cce9210}", "AuditPolicyChanges": "%%8448"}, sec=3)},
+        {**ev(4720, {"TargetUserName": "support", "SubjectUserName": "bob"}, sec=4)},
+        {**ev(4698, {"TaskName": r"\Upd", "SubjectUserName": "bob",
+                     "TaskContent": r"<Command>C:\Users\bob\AppData\Roaming\u.exe</Command>"}, sec=5)},
+        {**ev(4688, {"CommandLine": "auditpol /clear /y", "SubjectUserName": "bob"}, sec=6)},
+        {**ev(1, {"Image": r"C:\Users\Public\run.exe", "CommandLine": "x", "ParentImage": "x"}, sec=7), **SM},
+    ]
+    _, findings = analyze(tmp_path, events)
+    t = {f.title: f.severity for f in findings}
+    lsass = [f for f in findings if "LSASS" in f.title]
+    assert sum(f.evidence["count"] for f in lsass if f.severity in ("high", "critical")) == 2
+    assert t["CreateRemoteThread (iniezione di codice)"] == "high"
+    assert t["Criteri di audit modificati"] == "high"
+    assert t["Account creato: support"] == "medium"
+    assert next(v for x, v in t.items() if x.startswith("Attivita' pianificata")) == "high"
+    assert t["Criteri di audit disattivati da riga di comando"] == "high"
+    assert t["Processo eseguito da percorso sospetto"] == "medium"  # Users\Public non e' una cartella da installer
+
+
 def test_benign_activity_has_no_findings(tmp_path):
     events = [ev(4624, {"TargetUserName": "alice", "IpAddress": "10.0.0.5", "LogonType": "3"}, sec=i) for i in range(30)]
     events.append(ev(4672, {"SubjectUserName": "SYSTEM"}))
