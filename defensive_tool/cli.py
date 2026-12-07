@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Sequence
 
-from . import __version__
+from . import __version__, playbook, steps
 from .core.case import Case
 from .core.findings import Finding, severity_rank
 from .core.report import build_report
@@ -47,6 +47,13 @@ def _finish(case: Case, module: str, data, findings: List[Finding], quiet: bool 
 
 
 # --- comandi -----------------------------------------------------------------
+def _emit(case: Case):
+    """Callback dei passi: salva l'artefatto e stampa i rilevamenti."""
+    def emit(module: str, data, findings: List[Finding]) -> None:
+        _finish(case, module, data, list(findings))
+    return emit
+
+
 def cmd_tools(args: argparse.Namespace) -> int:
     from .modules.integrations import check_tools
 
@@ -64,17 +71,13 @@ def cmd_tools(args: argparse.Namespace) -> int:
 
 
 def cmd_triage(args: argparse.Namespace) -> int:
-    from .modules.persistence import run_persistence
-    from .modules.triage import run_triage
-
     case = _open_case(args)
+    emit = _emit(case)
     print("Triage live: sistema, processi, connessioni...")
-    data, findings = run_triage(hash_executables=args.hash_exe)
-    _finish(case, "triage", data, findings)
+    steps.run_triage(case, emit, hash_exe=args.hash_exe)
     if not args.no_persistence:
         print("Persistenze...")
-        pdata, pfind = run_persistence(recent_days=args.recent_days)
-        _finish(case, "persistence", pdata, pfind)
+        steps.run_persistence(case, emit, recent_days=args.recent_days)
     if args.report:
         paths = build_report(case)
         print(f"Report: {paths['html']}")
@@ -82,147 +85,167 @@ def cmd_triage(args: argparse.Namespace) -> int:
 
 
 def cmd_persistence(args: argparse.Namespace) -> int:
-    from .modules.persistence import run_persistence
-
     case = _open_case(args)
-    data, findings = run_persistence(recent_days=args.recent_days)
-    _finish(case, "persistence", data, findings)
+    steps.run_persistence(case, _emit(case), recent_days=args.recent_days)
     return 0
 
 
 def cmd_hash(args: argparse.Namespace) -> int:
-    from .modules.hashing import hash_tree, write_manifest
-
     case = _open_case(args)
-    entries = []
-    for target in args.paths:
-        entries.extend(hash_tree(Path(target), max_size=args.max_size))
-    manifest = write_manifest(entries, case.external_dir("hashes") / "manifest.json")
-    case.register_file(manifest, action="hash_manifest", targets=args.paths, files=len(entries))
-    errors = [e for e in entries if "error" in e]
-    findings = [Finding("hashing", "info", f"Calcolati gli hash di {len(entries)} file",
-                        f"Manifest: {manifest}")]
-    if errors:
-        findings.append(Finding("hashing", "info", f"{len(errors)} file non leggibili", "", {"errors": errors[:50]}))
-    _finish(case, "hashing", {"manifest": str(manifest), "files": len(entries)}, findings)
+    steps.run_hash(case, _emit(case), args.paths, max_size=args.max_size)
     return 0
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
+    from .core.evidence import verify_citations
     from .modules.hashing import verify_manifest
 
     if args.manifest:
         problems = verify_manifest(Path(args.manifest))
+        mismatched: List[dict] = []
     else:
-        problems = Case(Path(args.case)).verify_custody()
-    if not problems:
-        print("Integrita' verificata: nessuna differenza.")
-        return 0
+        case = Case.open_existing(Path(args.case))
+        problems = case.verify_custody()
+        cites = verify_citations(case)
+        mismatched = cites["mismatched"]
+        print(f"Citazioni delle prove: {cites['verified']}/{cites['checked']} verificate")
+        sources = sorted({u["file"] for u in cites["unverifiable"]})
+        if sources:
+            print(f"  {len(cites['unverifiable'])} non verificabili (sorgente assente o illeggibile): "
+                  + ", ".join(sources[:5]) + (" ..." if len(sources) > 5 else ""))
     for p in problems:
         print(f"ATTENZIONE {p['problem']}: {p['path']}")
+    for m in mismatched:
+        print(f"ATTENZIONE citazione non trovata in {m['file']}: {m['text'][:80]} "
+              f"(rilevamento: {m['finding']})")
+    if not problems and not mismatched:
+        print("Integrita' verificata: nessuna differenza.")
+        return 0
     return 2
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
-    from .modules.logs import analyze_auth, default_auth_logs, read_lines
-
-    paths = [Path(p) for p in args.files] or default_auth_logs()
-    if not paths:
-        print("Nessun log indicato e nessun auth.log/secure trovato in /var/log.", file=sys.stderr)
-        return 1
     case = _open_case(args)
-    for p in paths:
-        if p.is_file():
-            case.register_file(p, action="evidence_hashed", kind="log")
-    data, findings = analyze_auth(read_lines(paths), brute_threshold=args.threshold)
-    data["files"] = [str(p) for p in paths]
-    _finish(case, "logs_auth", data, findings)
+    steps.run_logs(case, _emit(case), files=args.files, threshold=args.threshold)
     return 0
 
 
 def cmd_ioc(args: argparse.Namespace) -> int:
-    from .modules.ioc import enrich, load_ioc_list, scan_text_sources
-
     case = _open_case(args)
-    known = load_ioc_list(Path(args.list)) if args.list else None
-    data, findings = scan_text_sources([Path(p) for p in args.files], known, include_private=args.private)
     if args.enrich:
         print("Arricchimento con i servizi di threat intelligence (puo' richiedere tempo)...")
-        results, efind = enrich(data["iocs"], limit=args.limit)
-        data["enrichment"] = results
-        findings.extend(efind)
+    iocs = steps.run_ioc(case, _emit(case), files=args.files, ioc_list=args.list, enrich=args.enrich,
+                         limit=args.limit, private=args.private)
     if args.print:
-        print(json.dumps(data["iocs"], indent=2))
-    _finish(case, "ioc", data, findings)
+        print(json.dumps(iocs, indent=2))
     return 0
 
 
 def cmd_yara(args: argparse.Namespace) -> int:
-    from .modules.yara_scan import scan
-
     case = _open_case(args)
-    data, findings = scan(Path(args.target), Path(args.rules), max_size=args.max_size)
-    _finish(case, "yara", data, findings)
+    steps.run_yara(case, _emit(case), args.target, args.rules, max_size=args.max_size)
     return 0
 
 
 def cmd_evtx(args: argparse.Namespace) -> int:
-    from .modules import integrations as ig
-
     case = _open_case(args)
-    if args.engine in ("hayabusa", "both"):
-        print("Hayabusa...")
-        data, findings = ig.run_hayabusa(case, Path(args.path))
-        _finish(case, "hayabusa", data, findings)
-    if args.engine in ("chainsaw", "both"):
-        if not args.sigma or not args.mapping:
-            print("Chainsaw richiede --sigma e --mapping.", file=sys.stderr)
-            return 1
-        print("Chainsaw...")
-        data, findings = ig.run_chainsaw(case, Path(args.path), Path(args.sigma), Path(args.mapping),
-                                         Path(args.rules) if args.rules else None)
-        _finish(case, "chainsaw", data, findings)
+    steps.run_evtx(case, _emit(case), args.path, engine=args.engine, sigma=args.sigma,
+                   mapping=args.mapping, rules=args.rules)
     return 0
 
 
 def cmd_memory(args: argparse.Namespace) -> int:
-    from .modules import integrations as ig
-
     case = _open_case(args)
-    plugins = args.plugins or ig.DEFAULT_VOL_PLUGINS[args.os]
-    print(f"Volatility 3: {', '.join(plugins)}")
-    data, findings = ig.run_volatility(case, Path(args.image), plugins,
-                                       Path(args.symbols) if args.symbols else None)
-    _finish(case, "volatility3", data, findings)
+    steps.run_memory(case, _emit(case), args.image, os=args.os, plugins=args.plugins, symbols=args.symbols)
     return 0
 
 
 def cmd_timeline(args: argparse.Namespace) -> int:
-    from .modules import integrations as ig
-
     case = _open_case(args)
-    if args.engine == "plaso":
-        data, findings = ig.run_plaso(case, Path(args.source))
-        _finish(case, "plaso", data, findings)
-    else:
-        data, findings = ig.run_fls_bodyfile(case, Path(args.source), args.offset)
-        _finish(case, "sleuthkit", data, findings)
+    steps.run_timeline(case, _emit(case), args.source, engine=args.engine, offset=args.offset)
     return 0
 
 
 def cmd_osquery(args: argparse.Namespace) -> int:
-    from .modules import integrations as ig
-
     case = _open_case(args)
-    data, findings = ig.run_osquery(case)
-    _finish(case, "osquery", data, findings)
+    steps.run_osquery(case, _emit(case))
     return 0
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    case = Case(Path(args.case))
+    case = Case.open_existing(Path(args.case))
     paths = build_report(case)
     print(f"Report HTML: {paths['html']}\nReport JSON: {paths['json']}")
+    return 0
+
+
+def cmd_redact(args: argparse.Namespace) -> int:
+    from .core import redact
+
+    case = Case.open_existing(Path(args.case))
+    keep_out = Path(args.keep_out) if args.keep_out else None
+    if args.write:
+        res = redact.write_redacted(case, keep_out, include_all=args.all)
+        print(f"Copie redatte in {res['folder']}: {len(res['written'])} file, {res['replacements']} sostituzioni.")
+        for s in res["skipped"]:
+            print(f"  non copiato (binario o troppo grande): {s}")
+        if res["remaining"]:
+            print("ATTENZIONE: la nuova scansione trova ancora corrispondenze:")
+            for h in res["remaining"]:
+                print(f"  {h['file']}:{h['line']}  {h['kind']}")
+            return 1
+        print("Nuova scansione delle copie: nessuna corrispondenza. Rileggerle comunque prima di inviarle.")
+        return 0
+    res = redact.check_case(case, keep_out, include_all=args.all)
+    print(f"{res['files']} file controllati.")
+    for s in res["skipped"]:
+        print(f"  saltato (binario o troppo grande): {s}")
+    if not res["hits"]:
+        print("Nessun segreto o frase riservata trovata.")
+        return 0
+    for h in res["hits"]:
+        print(f"  {h['file']}:{h['line']}  {h['kind']}")
+    print(f"{len(res['hits'])} corrispondenze (i valori non vengono mostrati). "
+          f"Usare --write per creare copie redatte.")
+    return 1
+
+
+def _parse_vars(items: Sequence[str]) -> dict:
+    out = {}
+    for item in items or []:
+        if "=" not in item:
+            raise playbook.PlaybookError([f"--var va scritto nome=valore (ricevuto: {item})"])
+        k, v = item.split("=", 1)
+        out[k.strip()] = v
+    return out
+
+
+def cmd_playbook(args: argparse.Namespace) -> int:
+    if args.action == "list":
+        for name in playbook.builtin_names():
+            pb = playbook.load_playbook(name)
+            req = [k for k, v in (pb.get("vars") or {}).items() if v is None]
+            print(f"{name:<18} {pb.get('description', '')}")
+            print(f"{'':<18} fasi: {', '.join(s['id'] for s in pb['steps'])}"
+                  + (f"; variabili obbligatorie: {', '.join(req)}" if req else ""))
+        return 0
+    pb = playbook.load_playbook(args.playbook)
+    variables = _parse_vars(args.var)
+    resolved = playbook.resolve(pb, variables)
+    if args.action == "validate":
+        print(f"Playbook valido: {pb['name']}, {len(resolved)} fasi.")
+        for s in resolved:
+            print(f"  {s['id']:<18} {s['module']:<12} {'(opzionale) ' if s.get('optional') else ''}{s.get('title', '')}")
+        return 0
+    case = _open_case(args)
+    summary = playbook.run_playbook(case, pb, variables)
+    print("\nRiepilogo:")
+    for r in summary["results"]:
+        print(f"  [{r['status'].upper():<7}] {r['id']:<18} {r['findings']} rilevamenti"
+              + (f" - {r['reason']}" if r["reason"] else ""))
+    if summary["failed"]:
+        print(f"Fase fallita: {', '.join(summary['failed'])}. Dettagli in playbook/{pb['name']}/<fase>/check.md")
+        return 3
     return 0
 
 
@@ -310,6 +333,24 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("osquery", parents=[common], help="esegue un pacchetto di query osquery di triage")
     p.set_defaults(func=cmd_osquery)
 
+    p = sub.add_parser("playbook", help="esegue sequenze di analisi con un controllo dopo ogni fase")
+    psub = p.add_subparsers(dest="action", required=True, metavar="azione")
+    psub.add_parser("list", help="elenca i playbook integrati").set_defaults(func=cmd_playbook)
+    for action, helptext, parents in (("validate", "controlla un playbook senza eseguirlo", []),
+                                      ("run", "esegue un playbook su un caso", [common])):
+        pp = psub.add_parser(action, parents=parents, help=helptext)
+        pp.add_argument("playbook", help="nome di un playbook integrato o percorso di un file .json")
+        pp.add_argument("--var", action="append", default=[], metavar="NOME=VALORE",
+                        help="valore di una variabile del playbook (ripetibile)")
+        pp.set_defaults(func=cmd_playbook)
+
+    p = sub.add_parser("redact", help="cerca segreti e frasi riservate nei report; --write crea copie redatte")
+    p.add_argument("--case", required=True)
+    p.add_argument("--keep-out", help="file con frasi da non lasciare uscire, una per riga")
+    p.add_argument("--all", action="store_true", help="controlla anche artifacts/, external/ e playbook/")
+    p.add_argument("--write", action="store_true", help="scrive copie redatte in <caso>/redacted/")
+    p.set_defaults(func=cmd_redact)
+
     p = sub.add_parser("report", help="genera il report HTML/JSON di un caso")
     p.add_argument("--case", required=True)
     p.set_defaults(func=cmd_report)
@@ -321,6 +362,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
+    except playbook.PlaybookError as exc:
+        print("Playbook non valido:", file=sys.stderr)
+        for problem in exc.problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return 1
     except (RuntimeError, FileNotFoundError) as exc:
         print(f"Errore: {exc}", file=sys.stderr)
         return 1

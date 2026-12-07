@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from ..core.findings import Finding, severity_rank
+from ..core.findings import Finding, cite, severity_rank
 from .hashing import hash_file
 
 MODULE = "persistence"
@@ -275,6 +275,14 @@ def _parse_task(path: Path, root: Path) -> Dict[str, Any]:
 
 
 # --- analisi --------------------------------------------------------------
+def _with_cite(entry: Dict[str, Any], only_suspicious: bool = True) -> Dict[str, Any]:
+    """Evidenza con la citazione della riga del file che ha fatto scattare la regola."""
+    for line in entry.get("active_lines") or []:
+        if not only_suspicious or suspicious_reasons(line):
+            return {**entry, "cite": cite(entry["location"], line)}
+    return entry
+
+
 def analyze(entries: List[Dict[str, Any]], recent_days: int = 7) -> List[Finding]:
     findings: List[Finding] = []
     cutoff = time.time() - recent_days * 86400
@@ -285,10 +293,11 @@ def analyze(entries: List[Dict[str, Any]], recent_days: int = 7) -> List[Finding
         if reasons:
             sev = max((r[1] for r in reasons), key=severity_rank)
             findings.append(Finding(MODULE, sev, f"Persistenza sospetta ({e['category']}): {label}",
-                                    "; ".join(r[0] for r in reasons), e))
+                                    "; ".join(r[0] for r in reasons), _with_cite(e)))
         if e["category"] == "ld_preload" and e.get("active_lines"):
             findings.append(Finding(MODULE, "high", "/etc/ld.so.preload non vuoto",
-                                    "Tecnica comune dei rootkit userland: ogni processo carica queste librerie.", e))
+                                    "Tecnica comune dei rootkit userland: ogni processo carica queste librerie.",
+                                    _with_cite(e, only_suspicious=False)))
         if e["category"] == "winlogon" and e.get("non_default"):
             findings.append(Finding(MODULE, "high", f"Valore Winlogon {e['name']} modificato",
                                     f"Valore attuale: {e.get('program')}", e))

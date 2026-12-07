@@ -1,10 +1,10 @@
 # Defensive-tool
 
 Toolkit da riga di comando per il **blue team**: triage live degli host, analisi forense e
-automazione dei principali strumenti difensivi open source, con **catena di custodia** e
-**report HTML/JSON** per ogni caso.
+automazione dei principali strumenti difensivi open source, con **catena di custodia**,
+**citazioni verificabili** delle prove e **report HTML/JSON** per ogni caso.
 
-Funziona su **Linux, Windows e macOS** (Python 3.9+).
+Funziona su **Linux, Windows e macOS** (Python 3.10+).
 
 > I rilevamenti sono indicatori da verificare, non verdetti. Usare il tool solo su sistemi
 > che si e' autorizzati ad analizzare.
@@ -17,13 +17,15 @@ Funziona su **Linux, Windows e macOS** (Python 3.9+).
 | `dtool persistence` | Cron, systemd, profili shell, chiavi SSH, `ld.so.preload` (Linux); LaunchAgents/Daemons (macOS); chiavi Run, Winlogon, Esecuzione automatica, attivita' pianificate, servizi (Windows) | integrato |
 | `dtool logs` | Log di autenticazione: brute force SSH, **accesso riuscito dopo brute force**, login root, sudo sospetti, nuovi utenti, aggiunte a gruppi privilegiati (anche file `.gz`) | integrato |
 | `dtool ioc` | Estrae IP, domini, URL, email e hash da qualsiasi testo (anche "defanged"), li confronta con le tue liste e li arricchisce con VirusTotal e AbuseIPDB | integrato |
-| `dtool hash` / `dtool verify` | Hash MD5/SHA1/SHA256 di file e cartelle con manifest verificabile | integrato |
+| `dtool hash` / `dtool verify` | Hash MD5/SHA1/SHA256 con manifest verificabile; `verify --case` ricontrolla custodia **e citazioni** | integrato |
 | `dtool yara` | Scansione YARA di file e cartelle; severita' letta dal campo `meta.severity` delle regole | `yara-python` o `yara` |
 | `dtool evtx` | Hunting sui log Windows EVTX con regole Sigma | Hayabusa e/o Chainsaw |
 | `dtool memory` | Analisi di dump di memoria con un set di plugin di triage, segnala `malfind` | Volatility 3 |
 | `dtool timeline` | Super-timeline (Plaso) o bodyfile del file system (Sleuth Kit) | Plaso / The Sleuth Kit |
 | `dtool osquery` | Pacchetto di query di triage (porte in ascolto, processi senza binario, ...) | osquery |
-| `dtool report` | Report HTML autonomo + JSON con tutti i rilevamenti e il controllo d'integrita' | integrato |
+| `dtool playbook` | Sequenze di analisi con un **controllo dopo ogni fase**; 5 playbook integrati | integrato |
+| `dtool redact` | Cerca segreti e frasi riservate nei report; `--write` crea copie redatte da condividere | integrato |
+| `dtool report` | Report HTML autonomo + JSON con rilevamenti, integrita' della custodia e citazioni | integrato |
 | `dtool tools` | Mostra quali tool esterni sono installati | integrato |
 
 ## Installazione
@@ -68,32 +70,127 @@ dtool evtx ./evtx --engine chainsaw --sigma ./sigma/rules --mapping ./chainsaw/m
 # Dump di memoria
 dtool memory memdump.raw --os windows --case cases/IR-2026-001
 
-# Report e controllo d'integrita'
+# Tutto in un colpo, con un controllo dopo ogni fase
+dtool playbook run linux-ir --case cases/IR-2026-001
+
+# Report, controllo d'integrita' e preparazione alla condivisione
 dtool report --case cases/IR-2026-001
 dtool verify --case cases/IR-2026-001
+dtool redact --case cases/IR-2026-001 --keep-out clienti.txt --write
 ```
+
+## Playbook: automazione con controlli
+
+Un playbook e' un file JSON che elenca le fasi di un'analisi. Ogni fase esegue un passo (gli
+stessi dei comandi sopra), **termina con un verdetto scritto su disco** e, se fallisce, ferma la
+corsa: un errore non viene amplificato dalle fasi successive.
+
+```bash
+dtool playbook list                                   # playbook integrati e loro variabili
+dtool playbook validate memory-forensics --var image=mem.raw
+dtool playbook run memory-forensics --case cases/IR-7 --var image=mem.raw --var os=linux
+```
+
+| Integrato | Cosa fa |
+|---|---|
+| `quick-triage` | triage, persistenze e report su qualsiasi sistema |
+| `linux-ir` | triage, persistenze, log di autenticazione, osquery e report |
+| `windows-ir` | triage, persistenze, EVTX con Hayabusa e report |
+| `memory-forensics` | Volatility 3 su un dump e report (`--var image=...`) |
+| `ioc-sweep` | IOC da un file confrontati con una lista (`--var source=... --var ioc_list=...`) |
+
+Formato di un playbook proprio (`dtool playbook run mio.json --case ...`):
+
+```json
+{
+  "name": "sospetto-webserver",
+  "description": "Log e IOC di un web server compromesso",
+  "vars": {"logdir": "/var/log", "feed": null},
+  "steps": [
+    {"id": "01_logs", "module": "logs", "params": {"files": ["${logdir}/auth.log"], "threshold": 5},
+     "check": {"fail_on_severity": "critical"}, "on_fail": "stop"},
+    {"id": "02_ioc", "module": "ioc", "params": {"files": ["${logdir}/access.log"], "ioc_list": "${feed}"},
+     "optional": true, "on_fail": "continue"},
+    {"id": "03_report", "module": "report"}
+  ]
+}
+```
+
+- `vars`: variabili usate come `${nome}`; `null` = obbligatoria (`--var nome=valore`).
+- `module`: `triage`, `persistence`, `osquery`, `logs`, `ioc`, `hash`, `yara`, `evtx`, `memory`,
+  `timeline`, `report`. I `params` sono quelli dei comandi corrispondenti.
+- `check.fail_on_severity`: la fase fallisce se produce un rilevamento di quella severita' o superiore
+  (utile per fermarsi e far intervenire una persona prima di una fase costosa).
+- `optional: true`: se manca un tool o un file la fase risulta `skipped` e non `fail`. Un errore
+  imprevisto resta sempre un fallimento.
+- `on_fail`: `stop` (default) o `continue`.
+
+Il playbook viene **validato per intero prima di eseguire qualsiasi cosa**: refusi nei parametri,
+moduli inesistenti, id duplicati e variabili mancanti vengono riportati tutti insieme.
+Il verdetto di ogni fase sta in `playbook/<nome>/<fase>/check.md`; la prima riga e' `pass`,
+`fail: <motivo>`, `skipped: <motivo>` o `pending` (non ancora eseguita). Codice di uscita 3 se una
+fase fallisce.
 
 ## Struttura di un caso
 
 ```
 cases/IR-2026-001/
+├── AGENTS.md        entry file generato: stato letto dal disco, rilevamenti principali, dove cercare
 ├── case.json        metadati: id, nome, analista, host, data di apertura
 ├── custody.jsonl    registro append-only di ogni azione con SHA-256 dei file
-├── artifacts/       risultato JSON di ogni modulo (dati + rilevamenti)
-├── external/        output grezzi dei tool esterni (CSV Hayabusa, JSON Volatility, ...)
-└── reports/         report.html e report.json
+├── artifacts/       risultato JSON di ogni modulo (dati + rilevamenti) e _index.md generato
+├── external/        output grezzi dei tool esterni (CSV Hayabusa, JSON Volatility, ...) e _index.md
+├── playbook/        copia del playbook eseguito e check.md di ogni fase
+├── reports/         report.html e report.json
+└── redacted/        copie dei report con i segreti oscurati (dtool redact --write)
 ```
 
-Ogni artefatto, output esterno e prova acquisita viene registrato con il suo hash.
-`dtool verify --case` ricalcola gli hash e segnala file modificati o mancanti;
-lo stesso controllo compare nel report.
+Il caso si legge **a freddo**: `AGENTS.md` dice a una persona (o a un assistente che apre la
+cartella) a che punto e' l'analisi, quali rilevamenti sono gravi e cosa non toccare. Si riscrive
+a ogni esecuzione e, come gli `_index.md`, non e' una prova: non entra nella catena di custodia.
+
+## Prove verificabili
+
+Due controlli complementari, entrambi in `dtool verify --case` e nel report:
+
+1. **Catena di custodia**: ogni artefatto, output esterno, report e file di input analizzato
+   (log, sorgenti IOC) e' registrato con il suo SHA-256. Se un file cambia o sparisce, `verify` lo dice.
+2. **Citazioni**: i rilevamenti basati su un file (log di autenticazione, persistenze, IOC) citano
+   la riga sorgente in `evidence.cite`. `verify` rilegge il file e controlla che la riga ci sia
+   davvero (spazi normalizzati; gli IOC "defanged" tornano alla forma normale). Una sorgente non piu'
+   disponibile risulta "non verificabile", non "falsa".
+
+Codice di uscita 2 se qualcosa non corrisponde.
+
+## Condividere un report: `dtool redact`
+
+Il triage raccoglie righe di comando, URL e log che possono contenere password, token e chiavi,
+e un report con quelle evidenze finisce spesso in un ticket o in una mail.
+
+```bash
+dtool redact --case cases/IR-7                          # solo controllo: tipo, file e riga, mai il valore
+dtool redact --case cases/IR-7 --keep-out clienti.txt   # + frasi riservate (una per riga, # per i commenti)
+dtool redact --case cases/IR-7 --write                  # copie redatte in redacted/, poi nuova scansione
+dtool redact --case cases/IR-7 --all                    # controlla anche artifacts/, external/ e playbook/
+```
+
+Riconosce chiavi private, chiavi AWS, token GitHub e Slack, header `Authorization`, credenziali in URL,
+`mysql -pPASSWORD`, `sshpass -p`, coppie `password=`/`token=`/`api_key=` (anche dentro JSON e HTML) e
+le frasi della lista keep-out (parola intera, senza distinzione fra maiuscole e minuscole).
+**Non e' una garanzia**: uno schema non riconosciuto passa, quindi rileggere sempre le copie prima di inviarle.
+`custody.jsonl` e `case.json` non vengono copiati (contengono percorsi, nome host e analista).
 
 ## Principi
 
 - **Sola lettura** sui sistemi analizzati: nessun comando modifica l'host.
 - **Nessuna shell**: i tool esterni sono eseguiti con argomenti espliciti e timeout.
 - **Rilevamenti spiegabili**: ogni regola dice perche' ha scattato e porta con se' le evidenze.
+- **Ogni fase finisce con un controllo**, scritto su disco e leggibile da una persona.
 - **Dati sensibili fuori dal repository**: la cartella `cases/` e i dump sono in `.gitignore`.
+
+Il metodo di lavoro (fasi con controlli, caso leggibile a freddo, citazioni verificate, lista di
+frasi da non lasciare uscire) e' ispirato al pacchetto `icm-architect` (MIT). Il codice e' scritto
+da zero per questo progetto.
 
 ## Sviluppo
 
@@ -110,17 +207,22 @@ Struttura del codice:
 ```
 defensive_tool/
 ├── cli.py                 comandi dtool
-├── core/                  caso, catena di custodia, esecuzione tool, report, modello dei rilevamenti
+├── steps.py               i passi di analisi, condivisi da CLI e playbook
+├── playbook.py            validazione ed esecuzione dei playbook
+├── playbooks/             playbook integrati (JSON)
+├── core/                  caso, custodia, indici, citazioni, redazione, esecuzione tool, report
 └── modules/               triage, persistence, logs, ioc, hashing, yara_scan, integrations
 rules/                     regole YARA e lista IOC di esempio
 tests/
 ```
 
-Per aggiungere un modulo: scrivere una funzione che restituisce `(dati, [Finding, ...])`,
-salvarla con `case.save_artifact(...)` e collegarla a un sottocomando in `cli.py`.
+Per aggiungere un passo: scrivere `run_<nome>(case, emit, **parametri)` in `steps.py`, registrarlo in
+`STEPS` e, se serve, un sottocomando in `cli.py`: i parametri della firma diventano quelli
+validati dei playbook. Per far citare una riga a un rilevamento: `evidence["cite"] = cite(file, riga)`.
 
 ## Prossimi passi possibili
 
+- grafo del caso (IOC, utenti, host, processi) costruito correlando gli artefatti
 - parser EVTX nativo per lavorare senza Hayabusa/Chainsaw
 - raccolta artefatti offline (KAPE-like) da immagini montate
 - integrazione MISP/OpenCTI e invio dei rilevamenti a un SIEM

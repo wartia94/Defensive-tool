@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Tuple
 
-from ..core.findings import Finding
+from ..core.findings import Finding, cite
 
 MODULE = "logs_auth"
 
@@ -56,6 +56,7 @@ def analyze_auth(lines: Iterable[Tuple[str, str]], brute_threshold: int = 10) ->
     failed_by_ip: Counter = Counter()
     users_by_ip: Dict[str, set] = defaultdict(set)
     first_seen: Dict[str, str] = {}
+    first_line: Dict[str, Tuple[str, str]] = {}
     accepted: List[Dict[str, Any]] = []
     sudo_cmds: List[Dict[str, Any]] = []
     sudo_fail: List[Dict[str, Any]] = []
@@ -81,29 +82,33 @@ def analyze_auth(lines: Iterable[Tuple[str, str]], brute_threshold: int = 10) ->
             counter[ip] += 1
             users_by_ip[ip].add(m.group("user"))
             first_seen.setdefault(ip, _ts(line))
+            first_line.setdefault(ip, (source, line))
             continue
         m = RX_ACCEPTED.search(line)
         if m:
             ip = m.group("ip")
             rec = {"ts": _ts(line), "user": m.group("user"), "ip": ip, "method": m.group("method"),
-                   "failures_before": _attempts(ip), "source": source}
+                   "failures_before": _attempts(ip), "source": source, "cite": cite(source, line)}
             accepted.append(rec)
             continue
         m = RX_SUDO.search(line)
         if m:
-            sudo_cmds.append({"ts": _ts(line), "user": m.group("user"), "command": m.group("cmd").strip()})
+            sudo_cmds.append({"ts": _ts(line), "user": m.group("user"), "command": m.group("cmd").strip(),
+                              "cite": cite(source, line)})
             continue
         m = RX_SUDO_FAIL.search(line)
         if m:
-            sudo_fail.append({"ts": _ts(line), "user": m.group("user"), "line": line[-300:]})
+            sudo_fail.append({"ts": _ts(line), "user": m.group("user"), "line": line[-300:],
+                              "cite": cite(source, line)})
             continue
         m = RX_USERADD.search(line)
         if m:
-            new_users.append({"ts": _ts(line), "user": m.group("user")})
+            new_users.append({"ts": _ts(line), "user": m.group("user"), "cite": cite(source, line)})
             continue
         m = RX_GROUP.search(line)
         if m:
-            group_adds.append({"ts": _ts(line), "user": m.group("user"), "group": m.group("group")})
+            group_adds.append({"ts": _ts(line), "user": m.group("user"), "group": m.group("group"),
+                               "cite": cite(source, line)})
 
     findings: List[Finding] = []
     attempts = Counter({ip: _attempts(ip) for ip in set(failed_by_ip) | set(invalid_by_ip)})
@@ -112,7 +117,8 @@ def analyze_auth(lines: Iterable[Tuple[str, str]], brute_threshold: int = 10) ->
             findings.append(Finding(MODULE, "medium", f"Possibile brute force SSH da {ip}",
                                     f"{n} tentativi falliti su {len(users_by_ip[ip])} utenti diversi.",
                                     {"ip": ip, "failures": n, "first_seen": first_seen.get(ip),
-                                     "users": sorted(users_by_ip[ip])[:50]}))
+                                     "users": sorted(users_by_ip[ip])[:50],
+                                     "cite": cite(*first_line[ip])}))
     for rec in accepted:
         if rec["failures_before"] >= brute_threshold:
             findings.append(Finding(MODULE, "critical", f"Accesso riuscito dopo brute force: {rec['user']} da {rec['ip']}",

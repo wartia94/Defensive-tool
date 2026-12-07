@@ -1,0 +1,10 @@
+{
+  "name": "memory-forensics",
+  "description": "Analisi di un dump di memoria con Volatility 3 e report. Esempio: --var image=/evidence/mem.raw --var os=linux",
+  "vars": {"image": null, "os": "windows"},
+  "steps": [
+    {"id": "01_memory", "title": "Plugin di triage di Volatility 3", "module": "memory",
+     "params": {"image": "${image}", "os": "${os}"}},
+    {"id": "02_report", "title": "Report del caso", "module": "report"}
+  ]
+}

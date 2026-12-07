@@ -1,0 +1,16 @@
+{
+  "name": "linux-ir",
+  "description": "Risposta a un incidente su Linux: triage, persistenze, log di autenticazione, osquery (se installato) e report.",
+  "platforms": ["Linux"],
+  "vars": {"brute_threshold": "10"},
+  "steps": [
+    {"id": "01_triage", "title": "Triage live: sistema, processi, connessioni", "module": "triage",
+     "params": {"hash_exe": true}},
+    {"id": "02_persistence", "title": "Meccanismi di persistenza", "module": "persistence"},
+    {"id": "03_auth_logs", "title": "Log di autenticazione (SSH, sudo, utenti)", "module": "logs",
+     "params": {"threshold": "${brute_threshold}"}, "optional": true, "on_fail": "continue"},
+    {"id": "04_osquery", "title": "Query osquery di triage", "module": "osquery",
+     "optional": true, "on_fail": "continue"},
+    {"id": "05_report", "title": "Report del caso", "module": "report"}
+  ]
+}

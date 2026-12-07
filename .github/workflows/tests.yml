@@ -41,3 +41,6 @@ jobs:
           dtool tools
           dtool triage --case ci-case --report
           dtool verify --case ci-case
+          dtool playbook list
+          dtool playbook run quick-triage --case ci-playbook
+          dtool verify --case ci-playbook

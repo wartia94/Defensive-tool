@@ -24,6 +24,20 @@ class Finding:
         return asdict(self)
 
 
+def cite(file, text: str, ignore_case: bool = False, limit: int = 500) -> Dict[str, Any]:
+    """Citazione verificabile di una prova: la riga del file sorgente che motiva il rilevamento.
+
+    Va messa in `evidence["cite"]`. `dtool verify --case` controlla che il testo compaia
+    davvero nel file (spazi normalizzati; gli IOC "defanged" vengono riportati alla forma normale).
+    """
+    from pathlib import Path
+
+    out: Dict[str, Any] = {"file": str(Path(file).resolve()), "text": " ".join(str(text).split())[:limit]}
+    if ignore_case:
+        out["ignore_case"] = True
+    return out
+
+
 def severity_rank(severity: str) -> int:
     try:
         return SEVERITIES.index(severity)

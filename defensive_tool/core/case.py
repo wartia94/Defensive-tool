@@ -5,8 +5,10 @@ Ogni caso e' una cartella con questa struttura:
     <caso>/
         case.json          metadati (nome, analista, host, data di apertura)
         custody.jsonl      registro append-only di ogni azione, con SHA-256
-        artifacts/         output JSON dei moduli
-        external/          output grezzi dei tool esterni (Chainsaw, Volatility, ...)
+        AGENTS.md          entry file generato: stato del caso e dove cercare
+        artifacts/         output JSON dei moduli (+ _index.md generato)
+        external/          output grezzi dei tool esterni (+ _index.md generato)
+        playbook/          copia del playbook eseguito e verdetto di ogni fase
         reports/           report HTML/JSON generati
 """
 
@@ -20,7 +22,7 @@ import socket
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from .findings import Finding
 
@@ -52,6 +54,7 @@ class Case:
         self.artifacts = self.root / "artifacts"
         self.external = self.root / "external"
         self.reports = self.root / "reports"
+        self.playbook_dir = self.root / "playbook"
         self.custody_log = self.root / "custody.jsonl"
         self.meta_path = self.root / "case.json"
 
@@ -77,6 +80,14 @@ class Case:
         else:
             self.analyst = self.meta.get("analyst") or _default_analyst()
 
+    @classmethod
+    def open_existing(cls, root: Path, analyst: Optional[str] = None) -> "Case":
+        """Apre un caso gia' esistente; un percorso sbagliato non ne crea uno nuovo."""
+        root = Path(root)
+        if not (root / "case.json").is_file():
+            raise FileNotFoundError(f"{root} non e' una cartella di caso (manca case.json)")
+        return cls(root, analyst=analyst)
+
     # -- catena di custodia -------------------------------------------------
     def record(self, action: str, **details: Any) -> None:
         entry = {"ts_utc": utc_now(), "analyst": getattr(self, "analyst", None) or self.meta.get("analyst"),
@@ -89,6 +100,23 @@ class Case:
         digest = sha256_file(path)
         self.record(action, path=str(Path(path).resolve()), sha256=digest, **details)
         return digest
+
+    def custody_entries(self) -> Tuple[List[Dict[str, Any]], int]:
+        """Voci valide del registro e numero di righe illeggibili."""
+        entries: List[Dict[str, Any]] = []
+        bad = 0
+        if self.custody_log.exists():
+            for line in self.custody_log.read_text(encoding="utf-8").splitlines():
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    bad += 1
+        return entries, bad
+
+    def custody_hashes(self) -> Dict[str, str]:
+        """Ultimo SHA-256 registrato per ogni percorso."""
+        entries, _ = self.custody_entries()
+        return {e["path"]: e["sha256"] for e in entries if e.get("sha256") and e.get("path")}
 
     # -- artefatti ----------------------------------------------------------
     def save_artifact(self, module: str, data: Any, findings: Iterable[Finding] = ()) -> Path:
@@ -108,37 +136,43 @@ class Case:
             n += 1
         path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
         self.register_file(path, action="artifact_saved", module=module, findings=len(findings_list))
+        self.refresh_index()
         return path
+
+    def iter_artifacts(self) -> Iterator[Tuple[Path, Dict[str, Any]]]:
+        for p in sorted(self.artifacts.glob("*.json")):
+            try:
+                yield p, json.loads(p.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                continue
+
+    def load_artifacts(self) -> List[Dict[str, Any]]:
+        return [payload for _, payload in self.iter_artifacts()]
 
     def external_dir(self, tool: str) -> Path:
         d = self.external / tool
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def load_artifacts(self) -> List[Dict[str, Any]]:
-        out = []
-        for p in sorted(self.artifacts.glob("*.json")):
-            try:
-                out.append(json.loads(p.read_text(encoding="utf-8")))
-            except json.JSONDecodeError:
-                continue
-        return out
+    # -- file generati --------------------------------------------------------
+    def refresh_index(self) -> None:
+        """Riscrive AGENTS.md e gli _index.md. Sono derivati dal disco, non sono prove:
+        non entrano nella catena di custodia e un errore qui non deve fermare l'analisi."""
+        from .index import write_generated_files
 
+        try:
+            write_generated_files(self)
+        except Exception as exc:  # pragma: no cover - difesa: l'indice non blocca mai le prove
+            self.record("index_refresh_failed", error=f"{type(exc).__name__}: {exc}")
+
+    # -- verifica -------------------------------------------------------------
     def verify_custody(self) -> List[Dict[str, Any]]:
         """Ricontrolla gli hash registrati: restituisce i file alterati o mancanti."""
-        problems = []
-        latest: Dict[str, str] = {}
-        if not self.custody_log.exists():
-            return problems
-        for line in self.custody_log.read_text(encoding="utf-8").splitlines():
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                problems.append({"path": str(self.custody_log), "problem": "riga di custodia non valida"})
-                continue
-            if entry.get("sha256") and entry.get("path"):
-                latest[entry["path"]] = entry["sha256"]
-        for path, digest in latest.items():
+        problems: List[Dict[str, Any]] = []
+        _, bad = self.custody_entries()
+        if bad:
+            problems.append({"path": str(self.custody_log), "problem": f"{bad} righe di custodia non valide"})
+        for path, digest in self.custody_hashes().items():
             p = Path(path)
             if not p.exists():
                 problems.append({"path": path, "problem": "mancante"})

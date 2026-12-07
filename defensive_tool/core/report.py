@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from .case import Case, utc_now
+from .evidence import verify_citations
 from .findings import SEVERITIES, severity_rank
 
 SEVERITY_COLORS = {
@@ -41,6 +42,7 @@ def build_report(case: Case) -> Dict[str, Path]:
     counts = Counter(f.get("severity", "info") for f in findings)
     generated = utc_now()
 
+    cites = verify_citations(case)
     summary = {
         "case": case.meta,
         "generated_utc": generated,
@@ -48,6 +50,8 @@ def build_report(case: Case) -> Dict[str, Path]:
         "findings_by_severity": {s: counts.get(s, 0) for s in reversed(SEVERITIES)},
         "findings": findings,
         "custody_problems": case.verify_custody(),
+        "citations": {"checked": cites["checked"], "verified": cites["verified"],
+                      "unverifiable": len(cites["unverifiable"]), "mismatched": cites["mismatched"]},
     }
     json_path = case.reports / "report.json"
     json_path.write_text(json.dumps(summary, indent=2, default=str, ensure_ascii=False), encoding="utf-8")
@@ -76,6 +80,13 @@ def build_report(case: Case) -> Dict[str, Path]:
         if not problems
         else "<ul class='bad'>" + "".join(f"<li>{_esc(p)}</li>" for p in problems) + "</ul>"
     )
+    c = summary["citations"]
+    cite_html = (f"<p class='{'bad' if c['mismatched'] else 'ok'}'>{c['verified']} citazioni su {c['checked']} "
+                 f"ritrovate nei file sorgente"
+                 + (f"; {c['unverifiable']} non verificabili perche' il file sorgente non e' disponibile" if c["unverifiable"] else "")
+                 + ".</p>"
+                 + ("<ul class='bad'>" + "".join(f"<li>{_esc(m['text'][:120])} ({_esc(m['file'])})</li>"
+                                                for m in c["mismatched"]) + "</ul>" if c["mismatched"] else ""))
     meta_rows = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in case.meta.items())
 
     page = f"""<!DOCTYPE html>
@@ -98,6 +109,7 @@ pre {{ background: #f6f8fa; padding: .6rem; overflow-x: auto; font-size: .8rem; 
 <h2>Metadati</h2><table>{meta_rows}</table>
 <h2>Moduli eseguiti</h2><ul>{module_list or '<li>nessuno</li>'}</ul>
 <h2>Integrita' della catena di custodia</h2>{custody_html}
+<h2>Citazioni delle prove</h2>{cite_html}
 <h2>Rilevamenti</h2>
 <table><thead><tr><th>Severita'</th><th>Modulo</th><th>Descrizione</th></tr></thead>
 <tbody>{''.join(rows) or '<tr><td colspan=3>Nessun rilevamento.</td></tr>'}</tbody></table>
@@ -107,4 +119,5 @@ pre {{ background: #f6f8fa; padding: .6rem; overflow-x: auto; font-size: .8rem; 
     html_path.write_text(page, encoding="utf-8")
     case.register_file(json_path, action="report_generated")
     case.register_file(html_path, action="report_generated")
+    case.refresh_index()
     return {"html": html_path, "json": json_path}

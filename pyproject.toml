@@ -7,7 +7,7 @@ name = "defensive-tool"
 version = "0.1.0"
 description = "Toolkit blue team: triage live, analisi forense e automazione di strumenti difensivi"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = ["psutil>=5.9"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -24,6 +24,9 @@ dtool = "defensive_tool.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["defensive_tool*"]
+
+[tool.setuptools.package-data]
+defensive_tool = ["playbooks/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

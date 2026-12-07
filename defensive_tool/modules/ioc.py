@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from ..core.findings import Finding
+from ..core.findings import Finding, cite
 
 MODULE = "ioc"
 
@@ -120,7 +120,8 @@ def scan_text_sources(paths: Iterable[Path], known: Optional[Set[str]] = None,
             for kind, value in match_iocs(extract_iocs(text, include_private=True), known):
                 findings.append(Finding(MODULE, "high", f"IOC noto trovato in {p.name}: {value}",
                                         f"Tipo: {kind}. Presente nella lista di IOC fornita.",
-                                        {"file": str(p), "ioc": value, "type": kind}))
+                                        {"file": str(p), "ioc": value, "type": kind,
+                                         "cite": cite(p, value, ignore_case=True)}))
     summary = {k: sorted(v) for k, v in all_iocs.items()}
     findings.append(Finding(MODULE, "info", "IOC estratti",
                             ", ".join(f"{k}: {len(v)}" for k, v in summary.items()) or "nessuno"))
