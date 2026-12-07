@@ -16,7 +16,18 @@ jobs:
         python: ["3.9", "3.12"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      # Il repository usa il formato oggetti SHA-256 di git, che actions/checkout
+      # non sa ancora scaricare: il checkout si fa a mano.
+      - name: Checkout (SHA-256)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}"
+          git fetch -q --depth 1 origin "${GITHUB_REF}"
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
