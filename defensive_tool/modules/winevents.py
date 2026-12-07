@@ -72,6 +72,41 @@ SHELL_IMAGES = ("powershell.exe", "pwsh.exe", "cmd.exe", "rundll32.exe", "mshta.
                 "cscript.exe")
 
 
+MAX_PROCESS_RECORDS = 5000
+
+
+def _base(path: str) -> str:
+    return path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def _hex_or_int(value: str) -> str:
+    try:
+        return str(int(value, 0))
+    except (TypeError, ValueError):
+        return value or ""
+
+
+def process_record(ev: EvtxEvent) -> Optional[Dict[str, Any]]:
+    """Creazione di processo (Security 4688 o Sysmon 1) in forma neutra, per ricostruire l'albero dei processi."""
+    d, ch = ev.data, ev.channel.lower()
+    if ev.event_id == 4688 and ch == "security":
+        image, parent = d.get("NewProcessName", ""), d.get("ParentProcessName", "")
+        pid, ppid = _hex_or_int(d.get("NewProcessId", "")), _hex_or_int(d.get("ProcessId", ""))
+        key, parent_key = (f"pid:{pid}" if pid else ""), (f"pid:{ppid}" if ppid else "")
+    elif ev.event_id == 1 and "sysmon" in ch:
+        image, parent = d.get("Image", ""), d.get("ParentImage", "")
+        key, parent_key = d.get("ProcessGuid", ""), d.get("ParentProcessGuid", "")
+        pid, ppid = d.get("ProcessId", ""), d.get("ParentProcessId", "")
+    else:
+        return None
+    if not image:
+        return None
+    return {"key": key, "parent_key": parent_key, "name": _base(image), "image": image,
+            "parent_name": _base(parent) if parent else "", "parent_image": parent, "pid": pid, "ppid": ppid,
+            "cmd": " ".join(d.get("CommandLine", "").split())[:300], "ts": ev.timestamp, "record": ev.record_id,
+            "computer": ev.computer.lower(), "event_id": ev.event_id}
+
+
 class Hit:
     __slots__ = ("key", "group", "severity", "title", "detail", "mitre", "event")
 
@@ -294,8 +329,13 @@ def analyze(path: Path, bruteforce_threshold: int = 10) -> Tuple[Dict[str, Any],
     groups: Dict[Tuple[str, str], List[Hit]] = defaultdict(list)
     event_counts: Dict[int, int] = defaultdict(int)
     first_ts = last_ts = ""
+    processes: List[Dict[str, Any]] = []
     for ev in iter_events(path, stats):
         event_counts[ev.event_id] += 1
+        if len(processes) < MAX_PROCESS_RECORDS:
+            proc = process_record(ev)
+            if proc:
+                processes.append(proc)
         if ev.timestamp:
             first_ts = ev.timestamp if not first_ts or ev.timestamp < first_ts else first_ts
             last_ts = ev.timestamp if ev.timestamp > last_ts else last_ts
@@ -332,7 +372,7 @@ def analyze(path: Path, bruteforce_threshold: int = 10) -> Tuple[Dict[str, Any],
                                 "il file potrebbe essere danneggiato o manomesso."))
     data = {"file": str(path), "records": stats.records, "chunks": stats.chunks, "bad_records": stats.bad_records,
             "bad_chunks": stats.bad_chunks, "first_event": first_ts, "last_event": last_ts,
-            "top_event_ids": sorted(event_counts.items(), key=lambda kv: -kv[1])[:15]}
+            "top_event_ids": sorted(event_counts.items(), key=lambda kv: -kv[1])[:15], "processes": processes}
     return data, findings
 
 

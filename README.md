@@ -69,6 +69,9 @@ dtool evtx C:\Windows\System32\winevt\Logs --case cases\IR-2026-001
 dtool evtx ./evtx --engine hayabusa --case cases/IR-2026-001
 dtool evtx ./evtx --engine chainsaw --sigma ./sigma/rules --mapping ./chainsaw/mappings/sigma-event-logs-all.yml
 
+# Regole Sigma con il motore integrato (nessun programma esterno; per i file .yml serve: pip install "defensive-tool[sigma]")
+dtool evtx ./evtx --engine sigma --sigma rules/sigma --min-level medium --case cases/IR-2026-001
+
 # Correlazione fra i risultati di moduli diversi, con pagina interattiva
 dtool graph --case cases/IR-2026-001
 
@@ -98,7 +101,31 @@ gira come test solo se si indica una cartella di campioni
 (`DTOOL_EVTX_SAMPLES=/percorso pytest tests/test_evtx.py`, serve `pip install python-evtx`); in CI
 girano test con file EVTX sintetici costruiti dai test. Le regole coprono i casi frequenti e non
 sostituiscono un motore Sigma completo: per un'indagine importante conviene incrociare con
-`--engine hayabusa`.
+`--engine sigma` (regole della comunita') o `--engine hayabusa`.
+
+## Motore Sigma integrato
+
+`core/sigma.py` valuta regole [Sigma](https://github.com/SigmaHQ/sigma) direttamente sugli eventi
+letti dal parser nativo, senza Hayabusa o Chainsaw. Le regole possono essere YAML (serve l'extra
+opzionale `sigma`, cioe' PyYAML) o JSON, in un file o in una cartella:
+`dtool evtx ./evtx --engine sigma --sigma ./sigma/rules --min-level medium`.
+Il resto dello strumento non dipende da PyYAML.
+
+Supportato: selezioni e `condition` con `and`/`or`/`not`, parentesi, `1 of`/`all of` su `them` o su
+un prefisso; modificatori `contains`, `startswith`, `endswith`, `all`, `re` (con `i`, `m`, `s`),
+`cidr`, `windash`, `base64`, `base64offset`, `utf16le`/`wide`, `lt`/`lte`/`gt`/`gte`, `exists`;
+caratteri jolly `*` e `?` con le stesse regole di escape di pySigma; mappa fra `logsource` e
+canale/ID evento (per esempio `process_creation` = Security 4688 e Sysmon 1).
+
+Non supportato, e dichiarato: le regole con aggregazioni o `timeframe`, le regole di correlazione,
+`fieldref`, i modificatori sconosciuti, le regole non Windows e le categorie senza mappatura
+vengono **saltate con il motivo** (compare in un rilevamento informativo, non in silenzio).
+
+Validazione: su un checkout di SigmaHQ 2.413 regole Windows su 2.426 si caricano e 445 su 445
+esempi verificabili (eventi di prova inclusi nelle regole) vengono riconosciuti; la prova gira con
+`DTOOL_SIGMA_REPO=/percorso/sigma pytest tests/test_sigma.py`. **Non e' stato misurato il tasso di
+falsi positivi**: il confronto verifica solo che le regole scattino sugli eventi che devono
+colpire. In CI girano test con regole e log sintetici.
 
 ## Grafo del caso
 
@@ -108,6 +135,20 @@ artefatti aggiungono legami fra entita' gia' note (per esempio utente e IP di un
 citata da **due o piu' moduli** con gravita' almeno media diventa un rilevamento `correlate`
 (la gravita' sale di un livello se due fonti indipendenti sono almeno "medium"). Le correlazioni
 ereditano una citazione verificabile. Ogni nuova esecuzione sostituisce le correlazioni precedenti.
+Due motori sull'*stesso* log (per esempio nativo e Sigma) contano come una sola fonte.
+
+**Alberi dei processi.** Dal triage live (pid/ppid) e dagli eventi di creazione processo
+(Security 4688, Sysmon 1) il grafo ricostruisce le frecce padre -> figlio dei processi coinvolti in un
+rilevamento, con fino a 6 antenati (`conhost.exe` e' ignorato); le connessioni del triage collegano
+un processo agli IP gia' noti.
+
+**Sequenze temporali.** Se sullo stesso host, IP, utente, hash, dominio o file compaiono rilevamenti
+di almeno medio livello in **tre o piu' fasi ATT&CK in ordine** entro 24 ore, nasce un rilevamento
+"Sequenza sospetta" (critico se include accesso alle credenziali o impatto, o ha 4+ passaggi). La fase
+deriva dalle tecniche MITRE del rilevamento o, in mancanza, dal modulo; la pagina mostra anche la
+cronologia. Limite: servono rilevamenti con un orario completo: i log di autenticazione Linux non
+riportano l'anno, quindi non entrano nelle sequenze. L'ordine delle fasi e' un'euristica, non la
+prova di un unico attacco.
 
 `reports/graph.html` e' una pagina sola, senza librerie ne' rete: filtri per tipo e gravita',
 ricerca, trascinamento, pannello con i rilevamenti collegati. I dati dei log sono controllati
@@ -246,9 +287,9 @@ defensive_tool/
 ├── steps.py               i passi di analisi, condivisi da CLI e playbook
 ├── playbook.py            validazione ed esecuzione dei playbook
 ├── playbooks/             playbook integrati (JSON)
-├── core/                  caso, custodia, indici, citazioni, redazione, report, parser EVTX, grafo
-└── modules/               triage, persistence, logs, winevents, ioc, hashing, yara_scan, integrations
-rules/                     regole YARA e lista IOC di esempio
+├── core/                  caso, custodia, indici, citazioni, redazione, report, parser EVTX, motore Sigma, grafo
+└── modules/               triage, persistence, logs, winevents, sigma_scan, ioc, hashing, yara_scan, integrations
+rules/                     regole YARA, Sigma di esempio e lista IOC
 tests/
 ```
 
@@ -258,8 +299,7 @@ validati dei playbook. Per far citare una riga a un rilevamento: `evidence["cite
 
 ## Prossimi passi possibili
 
-- relazioni padre-figlio fra processi e sequenze temporali nel grafo
-- motore Sigma nativo (oggi le regole native sono scritte a mano)
+- aggregazioni e regole di correlazione Sigma (oggi saltate), misura dei falsi positivi sulle regole
 - raccolta artefatti offline (KAPE-like) da immagini montate
 - integrazione MISP/OpenCTI e invio dei rilevamenti a un SIEM
 - containment opzionale (isolamento di rete, kill di processi) con conferma esplicita

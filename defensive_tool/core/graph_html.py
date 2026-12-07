@@ -39,14 +39,14 @@ noscript { padding:1rem; }
     <label>Gravita' minima <select id="sev"></select></label>
     <span id="types"></span>
     <label><input id="q" type="search" placeholder="cerca entita'"></label>
-    <label><input id="multi" type="checkbox"> solo correlate (2+ moduli)</label>
+    <label><input id="multi" type="checkbox"> solo correlate (2+ fonti)</label>
     <span class="mut" id="stats"></span>
   </div>
-  <div id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg"><g id="vp"><g id="edges"></g><g id="nodes"></g></g></svg></div>
+  <div id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg"><defs><marker id="arr" viewBox="0 0 10 10" refX="5" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8a929e"/></marker></defs><g id="vp"><g id="edges"></g><g id="nodes"></g></g></svg></div>
   <noscript>Questa pagina richiede JavaScript (nessuna risorsa esterna viene caricata).</noscript>
 </div>
-<div id="side"><div id="detail"></div><h3>Correlazioni</h3><div id="corr"></div><h3>Legenda</h3><div class="legend" id="legend"></div>
-<p class="mut">Cerchio = IP, quadrato = utente, rombo = host, triangolo = file/processo, esagono = hash/dominio/URL/email. Il colore indica la gravita' massima dei rilevamenti collegati. Trascina i nodi, scorri per ingrandire.</p></div>
+<div id="side"><div id="detail"></div><h3>Correlazioni e sequenze</h3><div id="corr"></div><h3>Cronologia</h3><div id="timeline"></div><h3>Legenda</h3><div class="legend" id="legend"></div>
+<p class="mut">Cerchio = IP, quadrato = utente, rombo = host, triangolo = file/processo, esagono = hash/dominio/URL/email. Il colore indica la gravita' massima dei rilevamenti collegati. Le frecce vanno dal processo padre al figlio (o dal processo all'IP con cui comunica). Trascina i nodi, scorri per ingrandire.</p></div>
 <script type="application/json" id="data">__DATA__</script>
 <script>
 "use strict";
@@ -82,11 +82,11 @@ const state = {minSev: 0, hidden: new Set(), q: "", multi: false};
 function visible(n) {
   if (rank(n.severity) < state.minSev) return false;
   if (state.hidden.has(n.type)) return false;
-  if (state.multi && n.modules.length < 2) return false;
+  if (state.multi && (n.sources || 0) < 2) return false;
   if (state.q && !(n.value.toLowerCase().includes(state.q) || n.label.toLowerCase().includes(state.q))) return false;
   return true;
 }
-function radius(n) { return 7 + Math.min(10, Math.sqrt(n.degree || 0) * 2) + (n.modules.length > 1 ? 3 : 0); }
+function radius(n) { return 7 + Math.min(10, Math.sqrt(n.degree || 0) * 2) + ((n.sources || 0) > 1 ? 3 : 0); }
 
 function resize() { const b = $("stage").getBoundingClientRect(); W = b.width; H = b.height; svg.setAttribute("viewBox", `0 0 ${W} ${H}`); }
 function layoutInit() {
@@ -112,8 +112,18 @@ function tick() {
 function draw() {
   nodes.forEach(n => { if (n.g) { n.g.setAttribute("transform", `translate(${n.x.toFixed(1)},${n.y.toFixed(1)})`); n.g.style.display = n.vis ? "" : "none"; } });
   edges.forEach(e => { const show = e.s.vis && e.t.vis; e.l.style.display = show ? "" : "none";
-    if (show) { e.l.setAttribute("d", `M ${e.s.x.toFixed(1)} ${e.s.y.toFixed(1)} L ${e.t.x.toFixed(1)} ${e.t.y.toFixed(1)}`); } });
+    if (show) { const a = e.from === e.t.id ? e.t : e.s, b = a === e.s ? e.t : e.s;
+      const mid = e.from ? ` L ${((a.x + b.x) / 2).toFixed(1)} ${((a.y + b.y) / 2).toFixed(1)}` : "";
+      e.l.setAttribute("d", `M ${a.x.toFixed(1)} ${a.y.toFixed(1)}${mid} L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`); } });
   vp.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
+}
+function fit() {
+  const v = nodes.filter(n => n.vis); if (!v.length) return;
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  v.forEach(n => { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x); y1 = Math.max(y1, n.y); });
+  const w = Math.max(60, x1 - x0), h = Math.max(60, y1 - y0);
+  view.k = Math.max(.3, Math.min(1.3, 0.8 * Math.min(W / w, H / h)));
+  view.x = W / 2 - (x0 + x1) / 2 * view.k; view.y = H / 2 - (y0 + y1) / 2 * view.k;
 }
 let running = false;
 function run(n) { alpha = Math.max(alpha, n || .6); if (running) return; running = true;
@@ -121,10 +131,11 @@ function run(n) { alpha = Math.max(alpha, n || .6); if (running) return; running
 
 function build() {
   edges.forEach(e => { e.l = el("path", {"class": "edge", "stroke-width": Math.min(4, 1 + Math.log2(e.weight)), "stroke": rank(e.severity) >= 2 ? COLOR[e.severity] : ""}, gE);
+    if (e.from) e.l.setAttribute("marker-mid", "url(#arr)");
     const t = el("title", {}, e.l); t.textContent = e.relations.join("\n"); });
   nodes.forEach(n => { n.g = el("g", {"class": "node"}, gN);
     const r = radius(n);
-    el("path", {d: shapePath(n.type, r), fill: COLOR[n.severity], stroke: n.modules.length > 1 ? "#ffd400" : "var(--bg)", "stroke-width": n.modules.length > 1 ? 3 : 1.5}, n.g);
+    el("path", {d: shapePath(n.type, r), fill: COLOR[n.severity], stroke: (n.sources || 0) > 1 ? "#ffd400" : "var(--bg)", "stroke-width": (n.sources || 0) > 1 ? 3 : 1.5}, n.g);
     const t = el("text", {"class": "lbl", x: r + 3, y: 3}, n.g); t.textContent = n.label;
     const tt = el("title", {}, n.g); tt.textContent = `${TYPE_LABEL[n.type] || n.type}: ${n.value}`;
     n.g.addEventListener("click", ev => { ev.stopPropagation(); select(n); });
@@ -160,10 +171,25 @@ function select(n) {
 }
 function renderCorr() {
   const c = $("corr"); c.replaceChildren();
-  if (!DATA.correlations.length) c.appendChild(tx("p", "Nessuna entita' compare in piu' moduli con gravita' media o superiore.", "mut"));
+  if (!DATA.correlations.length && !(DATA.sequences || []).length) c.appendChild(tx("p", "Nessuna entita' compare in piu' moduli con gravita' media o superiore.", "mut"));
   DATA.correlations.forEach(x => { const it = tx("div", "", "item click"); it.appendChild(badge(x.severity));
     it.appendChild(tx("span", `${TYPE_LABEL[x.type] || x.type} ${x.label} · ${x.modules.join(" + ")}`)); const n = byId.get(x.entity);
     if (n) it.addEventListener("click", () => select(n)); c.appendChild(it); });
+}
+function focusNode(ids) { const n = (ids || []).map(id => byId.get(id)).find(Boolean); if (n) select(n); }
+function renderSeq() {
+  const c = $("corr");
+  (DATA.sequences || []).forEach(q => { const it = tx("div", "", "item click"); it.appendChild(badge(q.severity));
+    it.appendChild(tx("span", `sequenza: ${q.phases.join(" → ")} (${q.start.slice(0, 16).replace("T", " ")}${q.hosts.length ? ", " + q.hosts.join(", ") : ""})`));
+    it.title = q.steps.map(s => `${s.ts.slice(11, 19)} ${s.tactic}: ${s.title}`).join("\n");
+    it.addEventListener("click", () => focusNode(q.entities)); c.appendChild(it); });
+}
+function renderTimeline() {
+  const c = $("timeline"); c.replaceChildren();
+  if (!(DATA.timeline || []).length) { c.appendChild(tx("p", "Nessun rilevamento con data e gravita' media o superiore.", "mut")); return; }
+  DATA.timeline.slice(0, 80).forEach(t => { const it = tx("div", "", "item click"); it.appendChild(badge(t.severity));
+    it.appendChild(tx("span", `${t.ts.slice(0, 19).replace("T", " ")} ${t.tactic ? "[" + t.tactic + "] " : ""}${t.module}: ${t.title}`));
+    it.addEventListener("click", () => focusNode(t.nodes)); c.appendChild(it); });
 }
 function apply() { nodes.forEach(n => { n.vis = visible(n); });
   $("stats").textContent = `${nodes.filter(n => n.vis).length}/${DATA.stats.nodes_total} nodi · ${DATA.stats.edges} archi`; run(.5); draw(); }
@@ -177,8 +203,8 @@ function init() {
   $("q").addEventListener("input", e => { state.q = e.target.value.trim().toLowerCase(); apply(); });
   $("multi").addEventListener("change", e => { state.multi = e.target.checked; apply(); });
   const lg = $("legend"); SEV.slice().reverse().forEach(s => { const sp = document.createElement("span"); sp.appendChild(badge(s)); lg.appendChild(sp); });
-  renderCorr(); build(); resize(); layoutInit(); select(null); nodes.forEach(n => n.vis = true);
-  for (let i = 0; i < 250; i++) tick(); alpha = .05; apply(); draw();
+  renderCorr(); renderSeq(); renderTimeline(); build(); resize(); layoutInit(); select(null); nodes.forEach(n => n.vis = true);
+  for (let i = 0; i < 250; i++) tick(); alpha = .05; fit(); apply(); draw();
 }
 window.addEventListener("resize", () => { resize(); draw(); });
 init();

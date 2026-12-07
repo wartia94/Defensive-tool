@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Tuple
 from ..core.evtx import EvtxEvent, EvtxStats, iter_events
 from ..core.findings import Finding, cite_evtx, severity_rank
 from ..core.sigma import Rule, RuleSet, evaluate
+from .winevents import MAX_PROCESS_RECORDS, process_record
 
 MODULE = "sigma"
 MAX_FINDINGS = 300
@@ -31,7 +32,12 @@ def analyze(path: Path, rules: RuleSet) -> Tuple[Dict[str, Any], List[Finding]]:
     stats = EvtxStats()
     hits: Dict[str, List[EvtxEvent]] = defaultdict(list)
     by_rule: Dict[str, Rule] = {}
+    processes: List[Dict[str, Any]] = []
     for ev in iter_events(path, stats):
+        if len(processes) < MAX_PROCESS_RECORDS:
+            proc = process_record(ev)
+            if proc:
+                processes.append(proc)
         for rule in evaluate(rules, ev):
             key = rule.id or rule.title
             by_rule[key] = rule
@@ -56,5 +62,6 @@ def analyze(path: Path, rules: RuleSet) -> Tuple[Dict[str, Any], List[Finding]]:
     if stats.bad_records or stats.bad_chunks:
         findings.append(Finding(MODULE, "low", "File EVTX con parti illeggibili",
                                 f"{stats.bad_records} record e {stats.bad_chunks} chunk non decodificati."))
-    data = {"file": str(path), "records": stats.records, "rules_matched": len(hits), "rules_loaded": len(rules.rules)}
+    data = {"file": str(path), "records": stats.records, "rules_matched": len(hits), "rules_loaded": len(rules.rules),
+            "processes": processes}
     return data, findings
