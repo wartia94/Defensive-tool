@@ -116,12 +116,30 @@ def run_yara(case: Case, emit: Emit, target: Any, rules: Any, max_size: Any = 10
 
 
 # --- forense ---------------------------------------------------------------------------
-def run_evtx(case: Case, emit: Emit, path: Any, engine: str = "hayabusa", sigma: Any = None,
-             mapping: Any = None, rules: Any = None) -> None:
+def run_evtx(case: Case, emit: Emit, path: Any, engine: str = "native", sigma: Any = None,
+             mapping: Any = None, rules: Any = None, bruteforce_threshold: Any = 10) -> None:
     from .modules import integrations as ig
 
-    if engine not in ("hayabusa", "chainsaw", "both"):
-        raise RuntimeError(f"engine non valido: {engine} (hayabusa, chainsaw o both)")
+    if engine not in ("native", "hayabusa", "chainsaw", "both"):
+        raise RuntimeError(f"engine non valido: {engine} (native, hayabusa, chainsaw o both)")
+    if engine == "native":
+        from .modules import winevents
+
+        files = winevents.collect_files(Path(str(path)))
+        if not files:
+            raise FileNotFoundError(f"nessun file .evtx in {path}")
+        for f in files:  # gli input entrano nella catena di custodia prima dell'analisi
+            case.register_file(f, action="evidence_hashed", kind="evtx")
+        data: Dict[str, Any] = {"files": [], "records": 0, "bad_records": 0}
+        findings: List[Finding] = []
+        for f in files:
+            d, fs = winevents.analyze(f, bruteforce_threshold=int(bruteforce_threshold))
+            data["files"].append(d)
+            data["records"] += d["records"]
+            data["bad_records"] += d["bad_records"]
+            findings += fs
+        emit("evtx_native", data, findings)
+        return
     if engine in ("chainsaw", "both") and not (sigma and mapping):
         raise RuntimeError("Chainsaw richiede sigma e mapping")
     if engine in ("hayabusa", "both"):

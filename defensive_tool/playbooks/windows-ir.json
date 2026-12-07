@@ -1,14 +1,42 @@
 {
   "name": "windows-ir",
-  "description": "Risposta a un incidente su Windows: triage, persistenze, hunting sui log EVTX con Hayabusa (se installato) e report.",
-  "platforms": ["Windows"],
-  "vars": {"evtx_dir": "C:\\Windows\\System32\\winevt\\Logs"},
+  "description": "Risposta a un incidente su Windows: triage, persistenze, analisi dei log EVTX (parser nativo o Hayabusa) e report.",
+  "platforms": [
+    "Windows"
+  ],
+  "vars": {
+    "evtx_dir": "C:\\Windows\\System32\\winevt\\Logs",
+    "evtx_engine": "native"
+  },
   "steps": [
-    {"id": "01_triage", "title": "Triage live: sistema, processi, connessioni", "module": "triage",
-     "params": {"hash_exe": true}},
-    {"id": "02_persistence", "title": "Chiavi Run, Winlogon, attivita' pianificate, servizi", "module": "persistence"},
-    {"id": "03_evtx", "title": "Hunting sui log EVTX (Hayabusa)", "module": "evtx",
-     "params": {"path": "${evtx_dir}", "engine": "hayabusa"}, "optional": true, "on_fail": "continue"},
-    {"id": "04_report", "title": "Report del caso", "module": "report"}
+    {
+      "id": "01_triage",
+      "title": "Triage live: sistema, processi, connessioni",
+      "module": "triage",
+      "params": {
+        "hash_exe": true
+      }
+    },
+    {
+      "id": "02_persistence",
+      "title": "Chiavi Run, Winlogon, attivita' pianificate, servizi",
+      "module": "persistence"
+    },
+    {
+      "id": "03_evtx",
+      "title": "Analisi dei log EVTX",
+      "module": "evtx",
+      "params": {
+        "path": "${evtx_dir}",
+        "engine": "${evtx_engine}"
+      },
+      "optional": true,
+      "on_fail": "continue"
+    },
+    {
+      "id": "04_report",
+      "title": "Report del caso",
+      "module": "report"
+    }
   ]
 }

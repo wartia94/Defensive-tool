@@ -27,7 +27,14 @@ def collect_citations(case: Case) -> List[Dict[str, Any]]:
     for path, payload in case.iter_artifacts():
         for f in payload.get("findings", []):
             c = (f.get("evidence") or {}).get("cite")
-            if isinstance(c, dict) and c.get("file") and c.get("text"):
+            if not isinstance(c, dict) or not c.get("file"):
+                continue
+            if isinstance(c.get("evtx"), dict):
+                refs.append({"artifact": path.name, "finding": f.get("title", "?"), "file": c["file"],
+                             "text": _norm(str(c.get("text") or "")), "ignore_case": False,
+                             "evtx": {"record_id": int(c["evtx"].get("record_id", 0)),
+                                      "event_id": int(c["evtx"].get("event_id", 0))}})
+            elif c.get("text"):
                 refs.append({"artifact": path.name, "finding": f.get("title", "?"), "file": c["file"],
                              "text": _norm(str(c["text"])), "ignore_case": bool(c.get("ignore_case"))})
     return refs
@@ -56,6 +63,21 @@ def _scan_file(path: Path, pending: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return pending
 
 
+def _scan_evtx(path: Path, pending: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Rilegge l'EVTX con il parser nativo e restituisce le citazioni senza riscontro."""
+    from .evtx import iter_events
+
+    wanted: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for r in pending:
+        wanted[r["evtx"]["record_id"]].append(r)
+    found: Dict[int, int] = {}
+    ids = sorted(wanted)
+    for ev in iter_events(path, record_ids=(ids[0], ids[-1])):
+        if ev.record_id in wanted:
+            found[ev.record_id] = ev.event_id
+    return [r for r in pending if found.get(r["evtx"]["record_id"]) != r["evtx"]["event_id"]]
+
+
 def verify_citations(case: Case) -> Dict[str, Any]:
     refs = collect_citations(case)
     by_file: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -69,9 +91,14 @@ def verify_citations(case: Case) -> Dict[str, Any]:
         if not p.is_file():
             unverifiable.extend({**r, "reason": "file sorgente non disponibile"} for r in items)
             continue
+        text_items = [r for r in items if "evtx" not in r]
+        evtx_items = [r for r in items if "evtx" in r]
         try:
-            mismatched.extend(_scan_file(p, list(items)))
-        except OSError as exc:
+            if text_items:
+                mismatched.extend(_scan_file(p, text_items))
+            if evtx_items:
+                mismatched.extend(_scan_evtx(p, evtx_items))
+        except (OSError, ValueError) as exc:
             unverifiable.extend({**r, "reason": str(exc)} for r in items)
     verified = len(refs) - len(unverifiable) - len(mismatched)
     return {"checked": len(refs), "verified": verified, "unverifiable": unverifiable, "mismatched": mismatched}

@@ -38,6 +38,18 @@ def cite(file, text: str, ignore_case: bool = False, limit: int = 500) -> Dict[s
     return out
 
 
+def cite_evtx(file, record_id: int, event_id: int) -> Dict[str, Any]:
+    """Citazione di un record EVTX: file + numero di record + ID evento.
+
+    `dtool verify` rilegge il file con il parser nativo e controlla che quel record esista
+    e abbia davvero quell'ID evento.
+    """
+    from pathlib import Path
+
+    return {"file": str(Path(file).resolve()), "evtx": {"record_id": int(record_id), "event_id": int(event_id)},
+            "text": f"record {int(record_id)} (EventID {int(event_id)})"}
+
+
 def severity_rank(severity: str) -> int:
     try:
         return SEVERITIES.index(severity)
