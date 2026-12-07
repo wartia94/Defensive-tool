@@ -1,0 +1,11 @@
+# Lista di IOC di esempio: un indicatore per riga, '#' per i commenti.
+# Sono ammessi IP, domini, URL e hash MD5/SHA1/SHA256, anche in forma "defanged".
+# Gli indirizzi qui sotto appartengono ai blocchi riservati alla documentazione (RFC 5737)
+# e i domini a .example (RFC 2606): sostituirli con i propri feed.
+
+203.0.113.66
+198.51.100.23
+malicious-update[.]example
+hxxp://payload.bad-domain.example/stage2.ps1
+# hash SHA-256 del file di test EICAR
+275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f
