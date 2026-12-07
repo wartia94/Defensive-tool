@@ -46,3 +46,20 @@ def test_persistence_patterns():
 def test_persistence_runs_on_this_host():
     data, findings = persistence.run_persistence()
     assert "entries" in data
+
+
+def test_persistence_tolerates_unreadable_homes(tmp_path, monkeypatch):
+    # su Linux un utente normale non puo' leggere le home altrui: niente crash
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    real_is_file = persistence.Path.is_file
+
+    def fake_is_file(self):
+        if "locked" in str(self):
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_file(self)
+
+    monkeypatch.setattr(persistence.Path, "is_file", fake_is_file)
+    monkeypatch.setattr(persistence, "_home_dirs", lambda: [locked])
+    entries = persistence.collect_linux() + persistence.collect_macos()
+    assert all("locked" not in e["location"] for e in entries)

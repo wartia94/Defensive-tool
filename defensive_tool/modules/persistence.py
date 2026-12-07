@@ -82,12 +82,27 @@ def _file_entry(category: str, path: Path, content: Optional[str] = None) -> Dic
     return entry
 
 
+def _is_file(path: Path) -> bool:
+    """is_file() che non solleva eccezioni sulle home di altri utenti senza permessi."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def _expand(patterns: Iterable[str]) -> List[Path]:
     out: List[Path] = []
     for pat in patterns:
         for p in glob.glob(os.path.expandvars(pat), recursive=True):
             path = Path(p)
-            if path.is_file():
+            if _is_file(path):
                 out.append(path)
     return sorted(set(out))
 
@@ -95,7 +110,7 @@ def _expand(patterns: Iterable[str]) -> List[Path]:
 def _home_dirs() -> List[Path]:
     homes = [Path.home()]
     for base in ("/home/*", "/Users/*", "/root", "C:/Users/*"):
-        homes.extend(Path(p) for p in glob.glob(base) if Path(p).is_dir())
+        homes.extend(Path(p) for p in glob.glob(base) if _is_dir(Path(p)))
     return sorted(set(homes))
 
 
@@ -120,11 +135,11 @@ def collect_linux() -> List[Dict[str, Any]]:
     for h in _home_dirs():
         for name in (".bashrc", ".bash_profile", ".profile", ".zshrc", ".bash_logout"):
             p = h / name
-            if p.is_file():
+            if _is_file(p):
                 entries.append(_file_entry("shell_profile", p))
     entries.extend(_ssh_keys())
     preload = Path("/etc/ld.so.preload")
-    if preload.is_file():
+    if _is_file(preload):
         entries.append(_file_entry("ld_preload", preload))
     return entries
 
@@ -134,7 +149,7 @@ def _ssh_keys() -> List[Dict[str, Any]]:
     for h in _home_dirs():
         for name in ("authorized_keys", "authorized_keys2"):
             p = h / ".ssh" / name
-            if p.is_file():
+            if _is_file(p):
                 entries.append(_file_entry("ssh_authorized_keys", p))
     return entries
 
@@ -162,7 +177,7 @@ def collect_macos() -> List[Dict[str, Any]]:
     for h in _home_dirs():
         for name in (".zshrc", ".zprofile", ".bash_profile", ".bashrc", ".profile"):
             p = h / name
-            if p.is_file():
+            if _is_file(p):
                 entries.append(_file_entry("shell_profile", p))
     entries.extend(_ssh_keys())
     return entries
