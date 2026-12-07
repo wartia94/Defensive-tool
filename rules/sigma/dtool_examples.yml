@@ -1,0 +1,90 @@
+# Regole Sigma di esempio scritte per questo progetto (non copiate da altri repository).
+# Per una copertura ampia usare le regole di SigmaHQ: dtool evtx LOG --engine sigma --sigma <cartella>
+title: Cancellazione di copie shadow o backup da riga di comando
+id: 4f6b8c22-0d1e-4c3a-9a51-2d7e0b9a1001
+status: experimental
+description: vssadmin, wmic, bcdedit o wbadmin usati per distruggere i punti di ripristino
+tags:
+    - attack.impact
+    - attack.t1490
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    vss:
+        CommandLine|contains|all:
+            - vssadmin
+            - delete
+            - shadows
+    wmic:
+        CommandLine|contains|all:
+            - wmic
+            - shadowcopy
+            - delete
+    bcd:
+        CommandLine|contains:
+            - recoveryenabled no
+            - bootstatuspolicy ignoreallfailures
+    condition: 1 of vss or wmic or bcd
+level: critical
+---
+title: PowerShell con comando codificato in base64
+id: 4f6b8c22-0d1e-4c3a-9a51-2d7e0b9a1002
+status: experimental
+description: powershell avviato con -enc e un blocco base64 lungo
+tags:
+    - attack.execution
+    - attack.t1059.001
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    img:
+        Image|endswith:
+            - '\powershell.exe'
+            - '\pwsh.exe'
+    enc:
+        CommandLine|contains|windash:
+            - ' -enc '
+            - ' -encodedcommand '
+    condition: img and enc
+level: high
+---
+title: Accesso alla memoria di LSASS con diritti di lettura
+id: 4f6b8c22-0d1e-4c3a-9a51-2d7e0b9a1003
+status: experimental
+description: Sysmon 10 verso lsass.exe con accessi tipici dei dumper di credenziali
+tags:
+    - attack.credential-access
+    - attack.t1003.001
+logsource:
+    category: process_access
+    product: windows
+detection:
+    target:
+        TargetImage|endswith: '\lsass.exe'
+    access:
+        GrantedAccess|startswith:
+            - '0x1010'
+            - '0x1410'
+            - '0x1fffff'
+    filter_system:
+        SourceImage|startswith: 'C:\Windows\System32\'
+    condition: target and access and not filter_system
+level: critical
+---
+title: Registro eventi cancellato
+id: 4f6b8c22-0d1e-4c3a-9a51-2d7e0b9a1004
+status: experimental
+description: Security 1102 o System 104
+tags:
+    - attack.defense-evasion
+    - attack.t1070.001
+logsource:
+    product: windows
+    service: security
+detection:
+    cleared:
+        EventID: 1102
+    condition: cleared
+level: high

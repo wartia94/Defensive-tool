@@ -151,7 +151,7 @@ def cmd_evtx(args: argparse.Namespace) -> int:
     case = _open_case(args)
     steps.run_evtx(case, _emit(case), args.path, engine=args.engine, sigma=args.sigma,
                    mapping=args.mapping, rules=args.rules,
-                   bruteforce_threshold=args.bruteforce_threshold)
+                   bruteforce_threshold=args.bruteforce_threshold, min_level=args.min_level)
     return 0
 
 
@@ -326,11 +326,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("evtx", parents=[common], help="analisi dei log Windows EVTX: parser nativo, Hayabusa e/o Chainsaw")
     p.add_argument("path", help="file .evtx o cartella (es. C:\\Windows\\System32\\winevt\\Logs)")
-    p.add_argument("--engine", choices=["native", "hayabusa", "chainsaw", "both"], default="native",
-                   help="native = parser integrato (default, nessuna dipendenza); both = hayabusa + chainsaw")
+    p.add_argument("--engine", choices=["native", "sigma", "hayabusa", "chainsaw", "both"], default="native",
+                   help="native = regole integrate (default); sigma = motore Sigma nativo con --sigma; both = hayabusa + chainsaw")
+    p.add_argument("--min-level", choices=["info", "low", "medium", "high", "critical"], default="info",
+                   help="livello minimo delle regole Sigma da applicare (engine sigma)")
     p.add_argument("--bruteforce-threshold", type=int, default=10,
                    help="accessi falliti dallo stesso IP oltre i quali segnalare un brute force (solo native)")
-    p.add_argument("--sigma", help="cartella regole Sigma (Chainsaw)")
+    p.add_argument("--sigma", help="cartella o file di regole Sigma (engine sigma e chainsaw)")
     p.add_argument("--mapping", help="mapping Chainsaw, es. mappings/sigma-event-logs-all.yml")
     p.add_argument("--rules", help="cartella regole Chainsaw (opzionale)")
     p.set_defaults(func=cmd_evtx)

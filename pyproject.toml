@@ -17,7 +17,8 @@ classifiers = [
 
 [project.optional-dependencies]
 yara = ["yara-python>=4.3"]
-dev = ["pytest>=7"]
+sigma = ["pyyaml>=6"]
+dev = ["pytest>=7", "pyyaml>=6"]
 
 [project.scripts]
 dtool = "defensive_tool.cli:main"

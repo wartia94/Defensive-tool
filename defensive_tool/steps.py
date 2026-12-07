@@ -117,11 +117,41 @@ def run_yara(case: Case, emit: Emit, target: Any, rules: Any, max_size: Any = 10
 
 # --- forense ---------------------------------------------------------------------------
 def run_evtx(case: Case, emit: Emit, path: Any, engine: str = "native", sigma: Any = None,
-             mapping: Any = None, rules: Any = None, bruteforce_threshold: Any = 10) -> None:
+             mapping: Any = None, rules: Any = None, bruteforce_threshold: Any = 10,
+             min_level: str = "info") -> None:
     from .modules import integrations as ig
 
-    if engine not in ("native", "hayabusa", "chainsaw", "both"):
-        raise RuntimeError(f"engine non valido: {engine} (native, hayabusa, chainsaw o both)")
+    if engine not in ("native", "sigma", "hayabusa", "chainsaw", "both"):
+        raise RuntimeError(f"engine non valido: {engine} (native, sigma, hayabusa, chainsaw o both)")
+    if engine == "sigma":
+        from .core.sigma import LEVEL_ORDER, load_rules
+        from .modules import sigma_scan, winevents
+
+        if not sigma:
+            raise RuntimeError("l'engine sigma richiede le regole: --sigma <cartella o file>")
+        if min_level not in LEVEL_ORDER:
+            raise RuntimeError(f"min_level non valido: {min_level} ({', '.join(LEVEL_ORDER)})")
+        ruleset = load_rules(Path(str(sigma)), min_level=min_level)
+        if not ruleset.rules:
+            raise RuntimeError(f"nessuna regola Sigma utilizzabile in {sigma} "
+                               f"(saltate: {len(ruleset.skipped)}; {ruleset.skipped_reasons()})")
+        files = winevents.collect_files(Path(str(path)))
+        if not files:
+            raise FileNotFoundError(f"nessun file .evtx in {path}")
+        data = {"files": [], "records": 0, "rules_loaded": len(ruleset.rules),
+                "rules_skipped": len(ruleset.skipped), "skipped_reasons": ruleset.skipped_reasons()}
+        findings: List[Finding] = []
+        for f in files:
+            case.register_file(f, action="evidence_hashed", kind="evtx")
+            d, fs = sigma_scan.analyze(f, ruleset)
+            data["files"].append(d)
+            data["records"] += d["records"]
+            findings += fs
+        if ruleset.skipped:
+            findings.append(Finding("sigma", "info", f"{len(ruleset.skipped)} regole Sigma non applicate",
+                                    "; ".join(f"{n} x {why}" for why, n in list(ruleset.skipped_reasons().items())[:6])))
+        emit("sigma", data, findings)
+        return
     if engine == "native":
         from .modules import winevents
 
@@ -130,8 +160,8 @@ def run_evtx(case: Case, emit: Emit, path: Any, engine: str = "native", sigma: A
             raise FileNotFoundError(f"nessun file .evtx in {path}")
         for f in files:  # gli input entrano nella catena di custodia prima dell'analisi
             case.register_file(f, action="evidence_hashed", kind="evtx")
-        data: Dict[str, Any] = {"files": [], "records": 0, "bad_records": 0}
-        findings: List[Finding] = []
+        data = {"files": [], "records": 0, "bad_records": 0}
+        findings = []
         for f in files:
             d, fs = winevents.analyze(f, bruteforce_threshold=int(bruteforce_threshold))
             data["files"].append(d)
